@@ -45,8 +45,8 @@ def cypress(argv):
         print("bad\tthe note a customer typed is in a failure message: %s" % e)
         return
     planted = [e for e in errors if note in e]
-    print("%s\tthe note a customer typed is in a failure message, %d characters of it" % (
-        "ok" if planted else "bad", len(planted[0]) if planted else 0))
+    print("%s\tthe note a customer typed, %d characters, is in a failure message of %d characters" % (
+        "ok" if planted else "bad", len(note), len(planted[0]) if planted else 0))
 
 
 def slack(argv):

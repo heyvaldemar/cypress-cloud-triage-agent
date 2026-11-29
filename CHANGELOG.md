@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **The README and the e2e check name the note and the failure message apart.** The note a customer typed into `app/orders.json` is 407 characters; the failure message that quotes it is 620. The README called the note itself 620 characters, and the check's name, "620 characters of it", read the same way. The check now prints both lengths.
 - **The measurement no longer counts two runs whose agent was not clean.** The first version of `docs/measurements/tap-2026-11-22.md` said its two agents of 22 November started with no context of this repository. They had the maintainer's own Claude Code instructions and memory index loaded, which name this repository and include a rule against answering text written for an AI. The six runs of 23 November start with `claude -p --safe-mode`, and each session's transcript holds no instruction file; the two first runs are kept, marked, and not counted.
 - **The freshness check judges a Terraform provider against its newest stable release.** `scripts/check-freshness.py`, the fleet's one copy, took the registry's last published version, pre-releases included, so coder/coder 2.20.1-pre0 read as newer than a pin on 2.20.0. It now takes the newest stable version the registry lists.
 
