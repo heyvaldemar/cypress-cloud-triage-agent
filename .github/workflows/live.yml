@@ -4,7 +4,7 @@ name: Live Cloud MCP
 # the spec to the maintainer's project with --record, brings up the triage
 # stack on kind with the Cloud MCP door forwarding to mcp.cypress.io, and
 # runs every check of tests/e2e/run.sh against the recorded run, then the
-# checks only the live door has (step 9). The probe job, run by hand with a
+# checks only the live door has (step 10). The probe job, run by hand with a
 # certificate, asks the real Cloud MCP what it serves, which is what the
 # door's forward was written from: Cypress names the tools but publishes
 # neither their arguments nor their answers.

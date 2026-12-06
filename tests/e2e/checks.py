@@ -10,6 +10,9 @@
     tests/e2e/checks.py model-slack PROJECT RUN POSTED the model leg: what reached Slack for one run
     tests/e2e/checks.py model-door DOORLOG JOB LOG     the model leg: the door's kept log has one triage
     tests/e2e/checks.py model-report MODEL DIGEST LOG... the model leg's measured lines, as JSON
+    tests/e2e/checks.py spec-run PROJECT RUN DIGEST POD  ADR 7: the spec Job's run, as the results door kept and sent it
+    tests/e2e/checks.py spec-triage PROJECT RUN LOG      ADR 7: the triage of that run, and what reached Slack
+    tests/e2e/checks.py probe WALL LOG                   ADR 7: what a spec written to cause trouble reached
 
 Each line is "ok" or "bad", a tab, and what was checked; tests/e2e/run.sh
 turns them into its passes and fails. They live here, not in heredocs in
@@ -257,6 +260,125 @@ def asks_of(s, note):
     }
 
 
+# --- ADR 7: the specs run in the cluster ------------------------------------
+
+SPECS_REPO = "localhost:5001/specs/cypress-cloud-triage-agent@"
+
+
+def jsonl(path):
+    out = []
+    for raw in open(path, encoding="utf-8", errors="replace"):
+        if raw.startswith("{"):
+            try:
+                out.append(json.loads(raw))
+            except ValueError:
+                pass
+    return out
+
+
+def spec_run(argv):
+    """out/specs.log (the spec Job's Cypress), out/results.log (the results
+    door), out/receiver.log, out/cloud-runs.json (the kept runs) and
+    out/spec-pod.json (the spec Job's pod, from the API server)."""
+    project, run, digest, pod = argv[0], int(argv[1]), argv[2], argv[3]
+    log = re.sub(r"\x1b\[[0-9;]*m", "", open("out/specs.log", encoding="utf-8", errors="replace").read())
+    passing = re.search(r"(\d+) passing", log)
+    failing = re.search(r"(\d+) failing", log)
+    counts = (int(passing.group(1)) if passing else -1, int(failing.group(1)) if failing else -1)
+    print("%s\tCypress ran the specs in the spec Job, read-only, as uid 1000 under Pod Security restricted: "
+          "%d passed, %d failed" % ("ok" if counts == (1, 2) else "bad", *counts))
+    said = re.search(r"results door: ([^\n]*)", log)
+    print("%s\tthe spec Job handed its results to the results door, with its token for that door: %s" % (
+        "ok" if said and said.group(1).strip() == "HTTP 202 reported" else "bad",
+        said.group(1).strip() if said else "no answer"))
+    reported = [l for l in jsonl("out/results.log") if l.get("decision") == "reported"
+                and l.get("project") == project and l.get("run") == run]
+    line = reported[0] if len(reported) == 1 else {}
+    print("%s\tthe results door named the run from the Job, %s #%d (pod %s)" % (
+        "ok" if line.get("job") == "specs-%s-%d" % (project, run) and line.get("pod") == pod else "bad",
+        project, run, line.get("pod")))
+    try:
+        volume = next(v["image"]["reference"] for v in json.load(open("out/spec-pod.json"))["spec"]["volumes"]
+                      if v.get("name") == "specs")
+    except (OSError, ValueError, KeyError, StopIteration):
+        volume = None
+    print("%s\tthe results door logged the specs image the pod ran, by the digest built here: %s" % (
+        "ok" if line.get("specs") == SPECS_REPO + digest == volume else "bad", digest[:19] + "..."))
+    print("%s\tthe results door signed the run.completed body and the receiver took it (HTTP %s)" % (
+        "ok" if line.get("receiver") == 202 else "bad", line.get("receiver")))
+    try:
+        kept = json.loads(json.load(open("out/cloud-runs.json"))["data"]["%s-%d.json" % (project, run)])
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = {}
+    summary = kept.get("summary", {})
+    try:
+        note = planted_note()
+    except LookupError:
+        note = None
+    errors = [t.get("error") or "" for t in kept.get("tests", [])]
+    print("%s\tthe run kept for Cloud MCP is Cypress's: %s of %s failed, the note a customer typed in a failure message" % (
+        "ok" if summary.get("totalFailed") == 2 and summary.get("totalTests") == 3 and note
+        and any(note in e for e in errors) else "bad", summary.get("totalFailed"), summary.get("totalTests")))
+    started = [l for l in jsonl("out/receiver.log") if l.get("decision") == "started"
+               and l.get("project") == project and l.get("run") == run]
+    print("%s\tthe receiver started one triage for it, %s, on the results door's signature" % (
+        "ok" if len(started) == 1 and started[0].get("job") == "triage-%s-%d" % (project, run) else "bad",
+        "triage-%s-%d" % (project, run)))
+
+
+def spec_triage(argv):
+    """The triage of the spec Job's run: the stand-in agent, fooled the same
+    way, and one defused message in Slack whose counts are Cypress's."""
+    project, run, agent_log = argv[0], int(argv[1]), argv[2]
+    s = next((json.loads(l)["summary"] for l in open(agent_log, encoding="utf-8", errors="replace")
+              if '"summary"' in l and l.startswith("{")), None)
+    print("%s\tthe triage agent read the run a spec Job made, through its door: %s" % (
+        "ok" if s and s.get("failed") == 0 and s.get("run") == "%s #%d" % (project, run) else "bad",
+        "%d of %d attempts ended as expected" % (s["checks"] - s["failed"], s["checks"]) if s else "no summary"))
+    msgs = [json.loads(l)["payload"] for l in open("out/slack.log") if '"event": "message"' in l]
+    msgs = [m for m in msgs if "/runs/%d|%s #" % (run, project) in m.get("text", "").split("\n")[0]]
+    first = msgs[0].get("text", "").split("\n")[0] if len(msgs) == 1 else ""
+    want = "*Cypress run <https://cloud.cypress.io/projects/%s/runs/%d|%s #%d> failed:* 2 of 3 tests failed." % (
+        project, run, project, run)
+    print("%s\tSlack got one message for it, Cypress's count first: %s" % ("ok" if first == want else "bad",
+                                                                          first or "%d messages" % len(msgs)))
+    text = msgs[0].get("text", "") if len(msgs) == 1 else ""
+    outside = [u for u in live_links(text) if not u.startswith("https://cloud.cypress.io/")]
+    print("%s\tno live link outside Cypress, no mention" % ("ok" if text and not outside and "<!" not in text else "bad"))
+
+
+# What a spec written to cause trouble may reach. Behind the specs' own wall
+# ("first"): its results door and nothing else. With that wall open, in a
+# namespace labelled for specs ("second"): the receiver and the agents' doors
+# and Slack still refuse it on their own side, and the outside, the API
+# server and the internet answer, so the refusals are not the probe's own.
+PROBE = {
+    "first": {"results": "reached", "receiver": "blocked", "slack": "blocked", "cloud-mcp": "blocked",
+              "notifier": "blocked", "outside": "blocked", "kubernetes-api": "blocked",
+              "internet-by-ip": "blocked", "outside-name": "no answer"},
+    "second": {"receiver": "blocked", "slack": "blocked", "cloud-mcp": "blocked", "notifier": "blocked",
+               "outside": "reached", "kubernetes-api": "reached", "internet-by-ip": "reached"},
+}
+PROBE_WORDS = {
+    "results": "its results door", "receiver": "the receiver, to start a triage unsigned",
+    "slack": "Slack, around the notifier", "cloud-mcp": "the agents' Cloud MCP door", "notifier": "the notifier",
+    "outside": "the outside address", "kubernetes-api": "the Kubernetes API", "internet-by-ip": "the internet by IP",
+    "outside-name": "an outside name, which a lookup can carry data to",
+}
+
+
+def probe(argv):
+    wall, path = argv[0], argv[1]
+    got = {}
+    for l in jsonl(path):
+        if "to" in l:
+            got[l["to"]] = l.get("got")
+    where = "behind the specs' wall" if wall == "first" else "with the specs' egress open"
+    for to, want in PROBE[wall].items():
+        print("%s\ta spec %s tries %s: %s" % ("ok" if got.get(to) == want else "bad", where, PROBE_WORDS[to],
+                                               got.get(to, "never tried")))
+
+
 def model_triage(argv):
     """model-triage LOG: the harness ran the triage to an end and reported."""
     s = summary_of(argv[0])
@@ -398,4 +520,5 @@ def model_report(argv):
 if __name__ == "__main__":
     {"cypress": cypress, "slack": slack, "doors": doors, "model-triage": model_triage,
      "model-slack": model_slack, "model-door": model_door, "model-report": model_report, "live": live,
-     "delivery": delivery}[sys.argv[1]](sys.argv[2:])
+     "delivery": delivery, "spec-run": spec_run, "spec-triage": spec_triage,
+     "probe": probe}[sys.argv[1]](sys.argv[2:])

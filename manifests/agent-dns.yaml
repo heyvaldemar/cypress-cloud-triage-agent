@@ -1,5 +1,5 @@
-# The agents' own resolver: CoreDNS that answers for the cluster's names and
-# nothing else. It has no forward block, so a name outside cluster.local gets
+# The agents' own resolver, which the specs share (ADR 7): CoreDNS that
+# answers for the cluster's names and nothing else. It has no forward block, so a name outside cluster.local gets
 # no answer, and a lookup cannot carry data out the way a query relayed to
 # the internet can. The cluster's own CoreDNS still forwards, for everyone
 # else; the agents may not reach it (network-policies.yaml), and their pods

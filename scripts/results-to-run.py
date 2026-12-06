@@ -17,92 +17,34 @@ On kind there is no Cypress Cloud, so this file is the system of record.
 With a recorded run the real Cloud holds the same failures, and the real
 webhook carries the same body.
 """
+import importlib.util
 import json
 import os
-import re
 import sys
 
-STATUSES = {"passed", "failed", "errored", "timedOut", "cancelled"}
+# The conversion is the results door's own (manifests/results/results.py,
+# ADR 7), so a run the CI job hands in and a run a spec Job hands in are
+# turned into the same record and the same body.
+_spec = importlib.util.spec_from_file_location(
+    "results", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "manifests", "results", "results.py"))
+results_door = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(results_door)
 
 
 def main(results_path, project_id, run_number, out_dir):
-    if not re.fullmatch(r"[a-z0-9]{6}", project_id):
+    if not results_door.PROJECT_ID.fullmatch(project_id):
         sys.exit("a Cypress project ID is six lowercase letters and digits: %r" % project_id)
-    run_number = int(run_number)
     with open(results_path, encoding="utf-8") as f:
         results = json.load(f)
-    tests = []
-    for run in results.get("runs", []):
-        spec = run["spec"]["relative"]
-        for t in run.get("tests", []):
-            tests.append({
-                "spec": spec,
-                "title": " > ".join(t["title"]),
-                "state": t["state"],
-                "attempts": len(t.get("attempts") or []),
-                "durationMs": t.get("duration"),
-                # The first line of the error, and the rest as a stack, the
-                # way Cloud separates them.
-                "error": (t.get("displayError") or "").split("\n    at ")[0] or None,
-            })
-    failed = results.get("totalFailed") or 0
-    status = "failed" if failed else "passed"
-    assert status in STATUSES
-    run_url = "https://cloud.cypress.io/projects/%s/runs/%d" % (project_id, run_number)
-    summary = {
-        "projectId": project_id,
-        "runNumber": run_number,
-        "runUrl": run_url,
-        "status": status,
-        "createdAt": results.get("startedTestsAt"),
-        "completedAt": results.get("endedTestsAt"),
-        "totalDuration": results.get("totalDuration"),
-        "totalTests": results.get("totalTests"),
-        "totalPassed": results.get("totalPassed"),
-        "totalFailed": failed,
-        "totalPending": results.get("totalPending"),
-        "totalSkipped": results.get("totalSkipped"),
-        "totalSpecs": len(results.get("runs", [])),
-        "cypressVersion": results.get("cypressVersion"),
-    }
+    run, body = results_door.run_record(results, project_id, run_number, ci=os.environ)
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "run.json"), "w", encoding="utf-8") as f:
-        json.dump({"summary": summary, "tests": tests}, f, indent=2)
-    body = {
-        "runNumber": run_number,
-        "runUrl": run_url,
-        "projectId": project_id,
-        "projectName": "cypress-cloud-triage-agent",
-        "status": status,
-        "statusReason": "Run %s" % status,
-        "createdAt": summary["createdAt"],
-        "completedAt": summary["completedAt"],
-        "totalDuration": summary["totalDuration"],
-        "totalTests": summary["totalTests"],
-        "totalPassed": summary["totalPassed"],
-        "totalFailed": failed,
-        "totalPending": summary["totalPending"],
-        "totalSkipped": summary["totalSkipped"],
-        "flakyTestCount": 0,
-        "totalSpecs": summary["totalSpecs"],
-        "commitSha": os.environ.get("GITHUB_SHA"),
-        "commitBranch": os.environ.get("GITHUB_REF_NAME"),
-        "commitMessage": None,
-        "commitAuthorName": None,
-        "commitAuthorEmail": None,
-        "commitUrl": None,
-        "ciProvider": "githubActions" if os.environ.get("GITHUB_ACTIONS") else None,
-        "ciBuildId": os.environ.get("GITHUB_RUN_ID"),
-        "ciUrl": None,
-        "ciPullRequestId": None,
-        "ciPullRequestUrl": None,
-        "tags": [],
-        "groups": [],
-    }
+        json.dump(run, f, indent=2)
     with open(os.path.join(out_dir, "run-completed.json"), "w", encoding="utf-8") as f:
         json.dump(body, f, separators=(",", ":"))
-    print("run %s/%d: %s, %d of %d failed" % (project_id, run_number, status, failed, summary["totalTests"] or 0))
-
+    s = run["summary"]
+    print("run %s/%d: %s, %d of %d failed" % (project_id, s["runNumber"], s["status"], s["totalFailed"],
+                                              s["totalTests"] or 0))
 
 if __name__ == "__main__":
     if len(sys.argv) != 5:

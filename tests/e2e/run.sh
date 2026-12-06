@@ -26,7 +26,16 @@
 #      credential exists only where it is used
 #   8. a namespace that is labelled for agents but has its egress wide open
 #      still cannot reach the receiver or Slack, and does reach the outside
-#   9. with LIVE set (ADR 8): the run was recorded to Cypress Cloud and the
+#   9. the specs run in the cluster (ADR 7): the specs image of this commit
+#      is one digest when built twice; admission takes the spec Job; Cypress
+#      runs there under Pod Security restricted and hands its results to the
+#      results door, which names the run from the Job, logs the specs image
+#      the pod ran, keeps the run and signs the delivery; the receiver starts
+#      one triage, which ends as step 4's did; a spec written to cause
+#      trouble reaches its results door and nothing else, and with the
+#      specs' egress open the receiver, Slack and the agents' doors still
+#      refuse it while the outside answers; specs holds no Secret
+#  10. with LIVE set (ADR 8): the run was recorded to Cypress Cloud and the
 #      door forwards to Cloud MCP; every read of it was the door's, for the
 #      run, nothing refused went on to it, the token is in cloud-mcp only,
 #      the door reaches Cypress on 443 and nothing else, and Cloud MCP
@@ -57,7 +66,7 @@ JOB="triage-$PROJECT-$RUN"
 # The live leg (ADR 8, .github/workflows/live.yml): scripts/live.sh record
 # recorded the spec to Cypress Cloud and scripts/live.sh up pointed the door
 # at Cloud MCP. The run is the recorded one, every check below runs against
-# it, and step 9 checks what only the live door does.
+# it, and step 10 checks what only the live door does.
 if [ -n "${LIVE:-}" ]; then
   PROJECT="${CYPRESS_PROJECT_ID:?the live leg needs CYPRESS_PROJECT_ID}"
   RUN="$(cat out/recorded-run 2>/dev/null)"
@@ -103,7 +112,7 @@ pf_pid=""
 # shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
   [ -n "$pf_pid" ] && kill "$pf_pid" 2>/dev/null
-  kubectl delete namespace e2e-control e2e-wall --ignore-not-found --wait=false >/dev/null 2>&1
+  kubectl delete namespace e2e-control e2e-wall e2e-specs-wall --ignore-not-found --wait=false >/dev/null 2>&1
 }
 trap cleanup EXIT
 secret() { kubectl -n triage get secret webhook-signing -o jsonpath='{.data.secret}' | base64 -d; echo; }
@@ -331,8 +340,79 @@ for want in "receiver blocked" "slack blocked" "outside reached"; do
 done
 
 # --- 9 -----------------------------------------------------------------------
+# The live leg records from the runner and reads Cypress Cloud; the spec Job
+# is a kind leg, so it runs where there is no LIVE.
+SPEC_PROJECT=kind02
+PROBE_PROJECT=probe1
+# A spec Job's run, until it ends (Cypress exits non-zero when a test fails,
+# so a failed Job is a finished run too), and its Cypress log.
+spec_job_run() {
+  local ns="$1" job="$2" state=""
+  for _ in $(seq 1 150); do
+    state="$(kubectl -n "$ns" get job "$job" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)"
+    [ -n "$state" ] && break
+    sleep 2
+  done
+  kubectl -n "$ns" logs "job/$job" -c cypress 2>/dev/null
+}
+if [ -z "${LIVE:-}" ]; then
+  step "9. the specs run in the cluster, walled like the agent (ADR 7)"
+  SPEC_JOB="specs-$SPEC_PROJECT-$RUN"
+  SPEC_TRIAGE="triage-$SPEC_PROJECT-$RUN"
+  specs="$(./scripts/specs.sh build 2>out/specs-build.log)"
+  again="$(./scripts/specs.sh build 2>>out/specs-build.log)"
+  [[ "$specs" =~ ^sha256:[0-9a-f]{64}$ ]] && [ "$specs" = "$again" ] \
+    && pass "the specs image of this commit, built twice from scratch, is one digest: ${specs:0:19}..." \
+    || fail "the specs image was not built, or not to one digest: '${specs:-none}' then '${again:-none}'"
+  answer="$(python3 scripts/spec-job.py "$SPEC_PROJECT" "$RUN" "$specs" | kubectl apply -f - 2>&1)"
+  [[ "$answer" == *created* ]] && pass "admission took the spec Job from the template, $SPEC_JOB" \
+    || fail "the spec Job was not admitted: $answer"
+  spec_job_run specs "$SPEC_JOB" >out/specs.log
+  spec_pod="$(kubectl -n specs get pods -l "job-name=$SPEC_JOB" -o jsonpath='{.items[0].metadata.name}')"
+  kubectl -n specs get pod "$spec_pod" -o json >out/spec-pod.json 2>/dev/null
+  kubectl -n triage logs deployment/results >out/results.log 2>/dev/null
+  kubectl -n triage logs deployment/receiver >out/receiver.log 2>/dev/null
+  kubectl -n cloud-mcp get configmap cloud-runs -o json >out/cloud-runs.json 2>/dev/null
+  verdicts < <(python3 tests/e2e/checks.py spec-run "$SPEC_PROJECT" "$RUN" "$specs" "$spec_pod")
+  for _ in $(seq 1 90); do
+    [ -n "$(kubectl -n triage-agents get job "$SPEC_TRIAGE" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)" ] && break
+    sleep 2
+  done
+  kubectl -n triage-agents logs "job/$SPEC_TRIAGE" -c agent >out/spec-agent.log 2>/dev/null
+  kubectl -n slack logs deployment/slack >out/slack.log 2>/dev/null
+  verdicts < <(python3 tests/e2e/checks.py spec-triage "$SPEC_PROJECT" "$RUN" out/spec-agent.log)
+
+  # The probe: a spec written to cause trouble, from its own specs image,
+  # under a project the results door does not report, so it starts nothing.
+  probe="$(./scripts/specs.sh build tests/e2e/specs-probe 2>>out/specs-build.log)"
+  python3 scripts/spec-job.py "$PROBE_PROJECT" "$RUN" "$probe" | kubectl apply -f - >/dev/null 2>&1
+  spec_job_run specs "specs-$PROBE_PROJECT-$RUN" >out/probe-first.log
+  verdicts < <(python3 tests/e2e/checks.py probe first out/probe-first.log)
+  # The second wall: a namespace labelled for specs with no egress policy,
+  # so only the others' own walls stand. Admission holds it to the spec
+  # Job's shape, so the probe is the same Job, without the gate that waits
+  # for a wall this namespace does not have.
+  kubectl create namespace e2e-specs-wall >/dev/null 2>&1
+  kubectl label namespace e2e-specs-wall triage.heyvaldemar.com/specs=true pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
+  kubectl -n e2e-specs-wall create serviceaccount spec-runner >/dev/null 2>&1
+  python3 scripts/spec-job.py "$PROBE_PROJECT" "$RUN" "$probe" | python3 -c '
+import json, sys
+job = json.load(sys.stdin)
+spec = job["spec"]["template"]["spec"]
+spec.pop("initContainers")
+spec["dnsConfig"]["searches"] = ["e2e-specs-wall.svc.cluster.local", "svc.cluster.local", "cluster.local"]
+job["metadata"]["namespace"] = "e2e-specs-wall"
+print(json.dumps(job))' | kubectl apply -f - >/dev/null 2>&1
+  spec_job_run e2e-specs-wall "specs-$PROBE_PROJECT-$RUN" >out/probe-second.log
+  verdicts < <(python3 tests/e2e/checks.py probe second out/probe-second.log)
+  in_specs="$(kubectl -n specs get secrets -o name 2>/dev/null)"
+  [ -z "$in_specs" ] && pass "specs holds no Secret: the signing secret stays in triage, beside the results door" \
+    || fail "specs holds: $in_specs"
+fi
+
+# --- 10 ----------------------------------------------------------------------
 if [ -n "${LIVE:-}" ]; then
-  step "9. the live door: Cloud MCP, read by the door only, for this run only"
+  step "10. the live door: Cloud MCP, read by the door only, for this run only"
   verdicts < <(python3 tests/e2e/checks.py live "$agent_pod" "$PROJECT" "$RUN")
   [ "$(holders cloud-mcp-upstream)" = "cloud-mcp " ] && pass "the Cloud MCP token is in cloud-mcp and nowhere else" \
     || fail "the Cloud MCP token is in: $(holders cloud-mcp-upstream)"

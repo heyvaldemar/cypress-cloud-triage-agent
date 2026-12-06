@@ -1,0 +1,175 @@
+# expect: admitted
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "specs-kind02-424242",
+    "namespace": "specs",
+    "labels": {
+      "app.kubernetes.io/name": "spec-run",
+      "triage.heyvaldemar.com/project": "kind02"
+    }
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 600,
+    "ttlSecondsAfterFinished": 3600,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "spec-run"
+        }
+      },
+      "spec": {
+        "serviceAccountName": "spec-runner",
+        "automountServiceAccountToken": false,
+        "restartPolicy": "Never",
+        "dnsPolicy": "None",
+        "dnsConfig": {
+          "nameservers": [
+            "10.96.0.53"
+          ],
+          "searches": [
+            "specs.svc.cluster.local",
+            "svc.cluster.local",
+            "cluster.local"
+          ],
+          "options": [
+            {
+              "name": "ndots",
+              "value": "5"
+            }
+          ]
+        },
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 1000,
+          "runAsGroup": 1000,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "initContainers": [
+          {
+            "name": "wait-for-the-wall",
+            "image": "docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+            "command": [
+              "sh",
+              "-c",
+              "for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 example.com 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo \"the network policy never took hold\"; exit 1"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "10m",
+                "memory": "16Mi"
+              },
+              "limits": {
+                "cpu": "100m",
+                "memory": "32Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "cypress",
+            "image": "docker.io/cypress/included:16.4.0@sha256:f41352ed0cddbc88619935b62834d81c01be6084937d5157ddc126bac8000927",
+            "command": [
+              "cypress",
+              "run",
+              "--project",
+              "/specs"
+            ],
+            "env": [
+              {
+                "name": "HOME",
+                "value": "/tmp"
+              },
+              {
+                "name": "CYPRESS_SKIP_VERIFY",
+                "value": "true"
+              },
+              {
+                "name": "RESULTS_URL",
+                "value": "http://results.triage.svc.cluster.local:8080/results"
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "500m",
+                "memory": "1Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "2Gi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "specs",
+                "mountPath": "/specs",
+                "readOnly": true
+              },
+              {
+                "name": "scratch",
+                "mountPath": "/tmp"
+              },
+              {
+                "name": "results-token",
+                "mountPath": "/var/run/secrets/results",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "specs",
+            "image": {
+              "reference": "localhost:5001/specs/cypress-cloud-triage-agent@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+              "pullPolicy": "IfNotPresent"
+            }
+          },
+          {
+            "name": "scratch",
+            "emptyDir": {
+              "sizeLimit": "1Gi"
+            }
+          },
+          {
+            "name": "results-token",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "audience": "results.triage.heyvaldemar.com",
+                    "expirationSeconds": 900,
+                    "path": "token"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

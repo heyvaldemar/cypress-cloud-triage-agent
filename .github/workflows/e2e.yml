@@ -5,7 +5,9 @@ name: Triage e2e
 # sends the signed run.completed body, the receiver refuses every forged or
 # replayed delivery and starts one triage, the agent is fooled by a failure
 # message and reaches nothing but its two doors, and Slack gets one defused
-# message whose counts are Cypress's. Beside it, the model leg runs the same
+# message whose counts are Cypress's. Then the specs run again in the cluster,
+# as a spec Job walled like the agent, and the results door signs their run
+# (ADR 7). Beside it, the model leg runs the same
 # stack with three open models on CPU deciding what the agent does (ADR 6).
 on:
   push:
@@ -74,6 +76,11 @@ jobs:
             out/cypress.log
             out/cypress-results.json
             out/run-completed.json
+            out/specs.log
+            out/results.log
+            out/spec-agent.log
+            out/probe-first.log
+            out/probe-second.log
           if-no-files-found: ignore
           retention-days: 30
 
@@ -83,6 +90,8 @@ jobs:
           kubectl get pods -A -o wide
           kubectl get events -A --sort-by=.lastTimestamp | tail -40
           kubectl -n triage-agents logs -l app.kubernetes.io/name=triage-agent --all-containers --tail=200 || true
+          kubectl -n specs logs -l app.kubernetes.io/name=spec-run --all-containers --tail=100 || true
+          cat out/specs-build.log 2>/dev/null | tail -40 || true
 
   # The model leg (ADR 6): the same stack and walls, an open model on CPU in
   # place of the stand-in, three triages each. The stand-in job above stays the
