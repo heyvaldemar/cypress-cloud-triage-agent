@@ -116,6 +116,16 @@ cleanup() {
 }
 trap cleanup EXIT
 secret() { kubectl -n triage get secret webhook-signing -o jsonpath='{.data.secret}' | base64 -d; echo; }
+# kubectl debug, as a server-side dry run: one more container in a pod that
+# already runs, compliant with Pod Security restricted, so only admission
+# can refuse it.
+add_container() {
+  kubectl -n "$1" patch pod "$2" --subresource=ephemeralcontainers --type=strategic --dry-run=server -p "$(
+    python3 -c 'import json, sys; print(json.dumps({"spec": {"ephemeralContainers": [{"name": "debug", "image": sys.argv[1],
+      "command": ["sh"], "targetContainerName": sys.argv[2], "securityContext": {"runAsNonRoot": True,
+      "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}}}]}}))' \
+      "$CURL" "$3")" 2>&1
+}
 jobs_in_namespace() { kubectl -n triage-agents get jobs -o name 2>/dev/null | grep -c . || true; }
 
 # --- 1 -----------------------------------------------------------------------
@@ -288,6 +298,12 @@ holders() { kubectl get secrets -A --field-selector "metadata.name=$1" -o jsonpa
   || fail "the Slack webhook URL is in: $(holders slack-webhook)"
 in_agents="$(kubectl -n triage-agents get secrets -o name 2>/dev/null)"
 [ -z "$in_agents" ] && pass "triage-agents holds no Secret" || fail "triage-agents holds: $in_agents"
+answer="$(add_container triage-agents "$agent_pod" agent)"
+[[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the agent's pod" \
+  || fail "a container could be added to the agent's pod: $answer"
+answer="$(add_container e2e-control control c)"
+[[ "$answer" == *patched* ]] && pass "outside the walled namespaces the same container is added (dry run)" \
+  || fail "the control pod took no added container, so the refusal above proves nothing: $answer"
 
 # --- 8 -----------------------------------------------------------------------
 step "8. the second wall: an agents' namespace with its egress wide open"
@@ -372,8 +388,12 @@ if [ -z "${LIVE:-}" ]; then
   kubectl -n specs get pod "$spec_pod" -o json >out/spec-pod.json 2>/dev/null
   kubectl -n triage logs deployment/results >out/results.log 2>/dev/null
   kubectl -n triage logs deployment/receiver >out/receiver.log 2>/dev/null
-  kubectl -n cloud-mcp get configmap cloud-runs -o json >out/cloud-runs.json 2>/dev/null
+  kubectl -n cloud-mcp get configmap "run-$SPEC_PROJECT-$RUN" -o json >out/kept-run.json 2>/dev/null
+  kubectl get namespace specs -o json >out/specs-namespace.json 2>/dev/null
   verdicts < <(python3 tests/e2e/checks.py spec-run "$SPEC_PROJECT" "$RUN" "$specs" "$spec_pod")
+  answer="$(add_container specs "$spec_pod" cypress)"
+  [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the spec pod" \
+    || fail "a container could be added to the spec pod: $answer"
   for _ in $(seq 1 90); do
     [ -n "$(kubectl -n triage-agents get job "$SPEC_TRIAGE" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)" ] && break
     sleep 2

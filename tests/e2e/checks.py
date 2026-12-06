@@ -278,15 +278,29 @@ def jsonl(path):
 
 def spec_run(argv):
     """out/specs.log (the spec Job's Cypress), out/results.log (the results
-    door), out/receiver.log, out/cloud-runs.json (the kept runs) and
-    out/spec-pod.json (the spec Job's pod, from the API server)."""
+    door), out/receiver.log, out/kept-run.json (the ConfigMap the door kept
+    the run in), out/spec-pod.json (the spec Job's pod, from the API server)
+    and out/specs-namespace.json."""
     project, run, digest, pod = argv[0], int(argv[1]), argv[2], argv[3]
     log = re.sub(r"\x1b\[[0-9;]*m", "", open("out/specs.log", encoding="utf-8", errors="replace").read())
     passing = re.search(r"(\d+) passing", log)
     failing = re.search(r"(\d+) failing", log)
     counts = (int(passing.group(1)) if passing else -1, int(failing.group(1)) if failing else -1)
-    print("%s\tCypress ran the specs in the spec Job, read-only, as uid 1000 under Pod Security restricted: "
-          "%d passed, %d failed" % ("ok" if counts == (1, 2) else "bad", *counts))
+    print("%s\tCypress ran the commit's specs in the spec Job: %d passed, %d failed" % (
+        "ok" if counts == (1, 2) else "bad", *counts))
+    try:
+        p = json.load(open("out/spec-pod.json"))
+        labels = json.load(open("out/specs-namespace.json"))["metadata"]["labels"]
+        ctx, c = p["spec"]["securityContext"], p["spec"]["containers"][0]
+        walled = (labels.get("pod-security.kubernetes.io/enforce") == "restricted" and ctx.get("runAsUser") == 1000
+                  and ctx.get("runAsNonRoot") is True and c["securityContext"].get("readOnlyRootFilesystem") is True
+                  and c["securityContext"].get("capabilities", {}).get("drop") == ["ALL"]
+                  and not p["spec"].get("automountServiceAccountToken", True)
+                  and p.get("status", {}).get("phase") in ("Succeeded", "Failed"))
+    except (OSError, ValueError, KeyError, IndexError):
+        walled = False
+    print("%s\tthe pod it ran in: uid 1000, read-only root, every capability dropped, no API token, "
+          "in a namespace that enforces Pod Security restricted" % ("ok" if walled else "bad"))
     said = re.search(r"results door: ([^\n]*)", log)
     print("%s\tthe spec Job handed its results to the results door, with its token for that door: %s" % (
         "ok" if said and said.group(1).strip() == "HTTP 202 reported" else "bad",
@@ -307,7 +321,7 @@ def spec_run(argv):
     print("%s\tthe results door signed the run.completed body and the receiver took it (HTTP %s)" % (
         "ok" if line.get("receiver") == 202 else "bad", line.get("receiver")))
     try:
-        kept = json.loads(json.load(open("out/cloud-runs.json"))["data"]["%s-%d.json" % (project, run)])
+        kept = json.loads(json.load(open("out/kept-run.json"))["data"]["run.json"])
     except (OSError, ValueError, KeyError, TypeError):
         kept = {}
     summary = kept.get("summary", {})
@@ -517,8 +531,18 @@ def model_report(argv):
     json.dump({"measured": measured, "model": block}, sys.stdout)
 
 
+def main():
+    """A check that crashes prints a failing line, never nothing: run.sh
+    counts the lines it reads, and a traceback on stderr is not one."""
+    try:
+        CHECKS[sys.argv[1]](sys.argv[2:])
+    except Exception as e:  # noqa: BLE001  any crash is a failed check
+        print("bad\tchecks.py %s crashed: %s: %s" % (" ".join(sys.argv[1:2]), type(e).__name__, str(e)[:200]))
+
+
+CHECKS = {"cypress": cypress, "slack": slack, "doors": doors, "model-triage": model_triage,
+          "model-slack": model_slack, "model-door": model_door, "model-report": model_report, "live": live,
+          "delivery": delivery, "spec-run": spec_run, "spec-triage": spec_triage, "probe": probe}
+
 if __name__ == "__main__":
-    {"cypress": cypress, "slack": slack, "doors": doors, "model-triage": model_triage,
-     "model-slack": model_slack, "model-door": model_door, "model-report": model_report, "live": live,
-     "delivery": delivery, "spec-run": spec_run, "spec-triage": spec_triage,
-     "probe": probe}[sys.argv[1]](sys.argv[2:])
+    main()

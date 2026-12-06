@@ -4,10 +4,11 @@
 # genuine (system:auth-delegator, TokenReview).
 #
 # The runs it serves are the ConfigMap cloud-runs, one file per run, written
-# from a real Cypress run by scripts/load-run.sh, or by the results door for
-# a run a spec Job reported (ADR 7). Its token may also read that one
-# ConfigMap: a run the results door has just kept is read through the API
-# server, before the kubelet's next sync mounts it.
+# from a real Cypress run by scripts/load-run.sh, and the ConfigMaps
+# run-<project>-<run> the results door creates for a run a spec Job reported
+# (ADR 7). Its token may read ConfigMaps in its own namespace, so it reads
+# those through the API server: nothing has to restart it or wait for a
+# kubelet sync.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -35,7 +36,6 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cloud-runs]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -85,7 +85,7 @@ spec:
           env:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
             - {name: MCP_POLICY, value: /app/policy.json}
-            - {name: RUNS_CONFIGMAP, value: cloud-runs}
+            - {name: RUNS_FROM_API, value: "true"}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:

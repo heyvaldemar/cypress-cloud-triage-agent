@@ -25,7 +25,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
       - apiGroups: [apps]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
@@ -52,6 +52,26 @@ spec:
         object.kind != 'Job' || (has(object.spec.backoffLimit) && object.spec.backoffLimit == 0 &&
         has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 600)
       message: a triage Job runs once (backoffLimit 0) and for ten minutes at most
+    # A Pod here is made by the Job controller from an admitted Job and is
+    # changed by no one else: no Pod written by hand with an owner it names
+    # itself, no container added to a running pod (kubectl debug), one pod
+    # per run, and none that outlives its deadline by more than thirty seconds.
+    - expression: >-
+        object.kind != 'Pod' || request.userInfo.username == 'system:serviceaccount:kube-system:job-controller'
+      message: a pod in triage-agents is made by the Job controller from the receiver's Job, and changed by no one else
+    - expression: >-
+        object.kind != 'Pod' || !has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0
+      message: no container is added to a pod in triage-agents once it runs
+    - expression: >-
+        object.kind != 'Job' || ((!has(object.spec.parallelism) || object.spec.parallelism == 1) &&
+        (!has(object.spec.completions) || object.spec.completions == 1) &&
+        (!has(object.spec.completionMode) || object.spec.completionMode == 'NonIndexed') &&
+        !has(object.spec.podFailurePolicy) && !has(object.spec.backoffLimitPerIndex) &&
+        (!has(object.spec.manualSelector) || !object.spec.manualSelector))
+      message: a triage Job runs one pod for its run, with no failure policy or selector of its own
+    - expression: >-
+        !has(variables.podSpec.terminationGracePeriodSeconds) || variables.podSpec.terminationGracePeriodSeconds <= 30
+      message: a triage pod stops within thirty seconds of its deadline
     - expression: >-
         has(variables.podSpec.serviceAccountName) && variables.podSpec.serviceAccountName == 'triage-agent'
       message: a triage pod runs as the triage-agent ServiceAccount
@@ -204,7 +224,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
       - apiGroups: [apps]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
@@ -234,6 +254,26 @@ spec:
         object.kind != 'Job' || (has(object.spec.backoffLimit) && object.spec.backoffLimit == 0 &&
         has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 900)
       message: a spec Job runs once (backoffLimit 0) and for fifteen minutes at most
+    # A Pod here is made by the Job controller from an admitted Job and is
+    # changed by no one else: no Pod written by hand with an owner it names
+    # itself, no container added to a running pod (kubectl debug), one pod
+    # per run, and none that outlives its deadline by more than thirty seconds.
+    - expression: >-
+        object.kind != 'Pod' || request.userInfo.username == 'system:serviceaccount:kube-system:job-controller'
+      message: a pod in specs is made by the Job controller from a spec Job, and changed by no one else
+    - expression: >-
+        object.kind != 'Pod' || !has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0
+      message: no container is added to a pod in specs once it runs
+    - expression: >-
+        object.kind != 'Job' || ((!has(object.spec.parallelism) || object.spec.parallelism == 1) &&
+        (!has(object.spec.completions) || object.spec.completions == 1) &&
+        (!has(object.spec.completionMode) || object.spec.completionMode == 'NonIndexed') &&
+        !has(object.spec.podFailurePolicy) && !has(object.spec.backoffLimitPerIndex) &&
+        (!has(object.spec.manualSelector) || !object.spec.manualSelector))
+      message: a spec Job runs one pod for its run, with no failure policy or selector of its own
+    - expression: >-
+        !has(variables.podSpec.terminationGracePeriodSeconds) || variables.podSpec.terminationGracePeriodSeconds <= 30
+      message: a spec pod stops within thirty seconds of its deadline
     - expression: >-
         has(variables.podSpec.serviceAccountName) && variables.podSpec.serviceAccountName == 'spec-runner'
       message: a spec pod runs as the spec-runner ServiceAccount

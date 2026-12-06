@@ -11,8 +11,6 @@
 #     the Slack stand-in, with a random path, as a real one has.
 #   - each door's egress rule to the API server. A NetworkPolicy names
 #     addresses, and the API server's is the cluster's.
-#   - the ConfigMap cloud-runs, empty, where the Cloud MCP stand-in reads the
-#     runs: the results door may patch it but not create it (ADR 7).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -65,11 +63,6 @@ print(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
               "policyTypes": ["Egress"], "egress": egress}} for ns, apps in needs]}))
 PY
 echo "the receiver, the three doors and the walled pods' resolver may reach the API server at $svc_ip:$svc_port and $ep_ip:$ep_port"
-
-if ! kubectl -n cloud-mcp get configmap cloud-runs >/dev/null 2>&1; then
-  kubectl -n cloud-mcp create configmap cloud-runs --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  echo "cloud-runs made, empty, in cloud-mcp"
-fi
 
 for d in agent-dns/agent-dns triage/receiver triage/results cloud-mcp/cloud-mcp notify/notifier slack/slack outside/collector; do
   kubectl -n "${d%/*}" rollout status "deployment/${d#*/}" --timeout=180s >/dev/null

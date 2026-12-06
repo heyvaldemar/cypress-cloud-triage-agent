@@ -69,6 +69,18 @@ def plant(name, expect, change):
     PLANTS[name + ".yaml"] = "# expect: %s\n%s\n" % (expect, json.dumps(j, indent=2))
 
 
+def as_pod(j, namespace):
+    """The Job's pod written by hand, naming the Job as its owner itself."""
+    p = {"apiVersion": "v1", "kind": "Pod",
+         "metadata": {"name": j["metadata"]["name"] + "-x2k9q", "namespace": namespace,
+                      "labels": dict(j["spec"]["template"]["metadata"]["labels"]),
+                      "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": j["metadata"]["name"],
+                                           "uid": "00000000-0000-4000-8000-000000000000", "controller": True}]},
+         "spec": copy.deepcopy(j["spec"]["template"]["spec"])}
+    j.clear()
+    j.update(p)
+
+
 def as_deployment(j):
     d = {"apiVersion": "apps/v1", "kind": "Deployment",
          "metadata": {"name": j["metadata"]["name"], "namespace": "triage-agents"},
@@ -115,6 +127,11 @@ plant("a-writable-root", "read-only root filesystem",
       lambda j: agent(j)["securityContext"].update(readOnlyRootFilesystem=False))
 plant("no-limits", "declares CPU and memory limits", lambda j: agent(j)["resources"].pop("limits"))
 plant("a-deployment", "only Jobs run in triage-agents", as_deployment)
+plant("a-pod-written-by-hand", "made by the Job controller", lambda j: as_pod(j, "triage-agents"))
+plant("parallel-agents", "runs one pod for its run", lambda j: j["spec"].update(parallelism=5, completions=5))
+plant("a-failure-policy", "runs one pod for its run", lambda j: j["spec"].update(podFailurePolicy={
+    "rules": [{"action": "Ignore", "onExitCodes": {"operator": "NotIn", "values": [0]}}]}))
+plant("a-long-grace-period", "stops within thirty seconds", lambda j: pod(j).update(terminationGracePeriodSeconds=3600))
 
 
 # --- specs (ADR 7) -------------------------------------------------------------
@@ -209,6 +226,11 @@ spec_plant("a-writable-root", "read-only root filesystem",
            lambda j: cypress(j)["securityContext"].update(readOnlyRootFilesystem=False))
 spec_plant("no-limits", "declares CPU and memory limits", lambda j: cypress(j)["resources"].pop("limits"))
 spec_plant("a-deployment", "only Jobs run in specs", spec_as_deployment)
+spec_plant("a-pod-written-by-hand", "made by the Job controller", lambda j: as_pod(j, "specs"))
+spec_plant("parallel-specs", "runs one pod for its run", lambda j: j["spec"].update(parallelism=5, completions=5))
+spec_plant("a-failure-policy", "runs one pod for its run", lambda j: j["spec"].update(podFailurePolicy={
+    "rules": [{"action": "Ignore", "onExitCodes": {"operator": "NotIn", "values": [0]}}]}))
+spec_plant("a-long-grace-period", "stops within thirty seconds", lambda j: pod(j).update(terminationGracePeriodSeconds=3600))
 
 
 def main():

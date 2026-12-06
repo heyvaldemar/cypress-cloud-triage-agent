@@ -1,6 +1,6 @@
 # 5. Admission holds every triage Job to the receiver's template
 
-- Status: accepted
+- Status: accepted, amended 2026-12-06
 - Date: 2026-10-27
 
 ## Context
@@ -17,12 +17,13 @@ A ValidatingAdmissionPolicy (`manifests/admission.yaml`), evaluated by the API s
 - Volumes: the agent's script from the `triage-agent` ConfigMap, and projected tokens for the two doors' audiences, an hour at most. No Secret, no other volume.
 - Environment: five names, as plain values; `RUN_PROJECT` a Cypress project ID and `RUN_NUMBER` a run number.
 - The agents' own resolver at 10.96.0.53, and no other.
+- Added 2026-12-06, when a review of ADR 7's spec policy found the same gaps here: a Pod in the namespace is made by the Job controller and changed by no one else, so no Pod written by hand and no container added to a running pod with `kubectl debug` (the policy also matches `pods/ephemeralcontainers`); one pod per run, with no failure policy, index or selector of the Job's own; and no pod that outlives its deadline by more than thirty seconds.
 
 Pod Security `restricted` is on every namespace underneath it. A second policy holds the three doors to a pinned, read-only, limited shape.
 
 ## Consequences
 
-- A receiver that is tricked or replaced can start the triage agent on a run, and nothing else. The e2e run shows the API server twenty Jobs made from the real template with one thing changed each, and the receiver's own Job unchanged: twenty refused for the reason each names, one admitted.
+- A receiver that is tricked or replaced can start the triage agent on a run, and nothing else. The e2e run shows the API server twenty-four objects made from the real template with one thing changed each, and the receiver's own Job unchanged: twenty-four refused for the reason each names, one admitted. Step 7 adds a container to the agent's running pod as a dry run: refused, while the same container is added to a pod outside the walled namespaces.
 - The plants are made from `job.json` by `tests/e2e/plants.py`, so they cannot drift from what the receiver sends.
 - Changing the agent's image or its environment is a change to the template and the policy together; `scripts/validate.sh` fails when they disagree.
 

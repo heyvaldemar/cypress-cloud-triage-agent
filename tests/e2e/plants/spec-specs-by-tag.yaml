@@ -3,7 +3,7 @@
   "apiVersion": "batch/v1",
   "kind": "Job",
   "metadata": {
-    "name": "specs-kind02-700026",
+    "name": "specs-kind02-700030",
     "namespace": "specs",
     "labels": {
       "app.kubernetes.io/name": "spec-run",

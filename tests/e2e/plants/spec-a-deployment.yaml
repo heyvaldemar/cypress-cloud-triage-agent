@@ -3,7 +3,7 @@
   "apiVersion": "apps/v1",
   "kind": "Deployment",
   "metadata": {
-    "name": "specs-kind02-700044",
+    "name": "specs-kind02-700048",
     "namespace": "specs"
   },
   "spec": {
