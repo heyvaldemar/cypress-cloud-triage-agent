@@ -3,8 +3,9 @@
 # token can do one thing: create Jobs in triage-agents, where admission
 # holds them to the template's shape.
 #
-# PROJECTS is the Cypress project IDs this door triages; kind01 is the one
-# the e2e run records on kind.
+# PROJECTS is the Cypress project IDs this door triages: kind01, the one the
+# e2e run's CI runner reports on kind, and kind02, the one whose specs run in
+# the cluster and are reported by the results door (ADR 7).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -67,7 +68,7 @@ spec:
           command: [python3, /app/receiver.py]
           env:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
-            - {name: PROJECTS, value: kind01}
+            - {name: PROJECTS, value: "kind01,kind02"}
             - {name: JOB_TEMPLATE, value: /app/job.json}
           ports:
             - {name: http, containerPort: 8080}

@@ -23,7 +23,9 @@ triage needs, and it holds the credential; the agent does not:
      characters.
 
 On kind the runs come from the files in RUNS_DIR, written from a real
-Cypress run's results (scripts/results-to-run.py). With UPSTREAM_URL set
+Cypress run's results (scripts/results-to-run.py), or, for a run a spec Job
+reported through the results door (ADR 7), from the ConfigMap the door kept
+it in, read through the API server. With UPSTREAM_URL set
 (the live leg, ADR 8) the door forwards instead: it reads Cloud MCP with
 the token in UPSTREAM_TOKEN_FILE, which only this door holds, for the run
 it has already scoped the call to, asks for the fields it serves and no
@@ -54,6 +56,7 @@ PROTOCOL = "2026-07-28"
 SERVER_INFO = {"name": "cloud-mcp-stand-in", "version": "1.0.0"}
 POLICY_PATH = os.environ.get("MCP_POLICY", "/etc/cloud-mcp/policy.json")
 RUNS_DIR = os.environ.get("RUNS_DIR", "/var/lib/cloud-mcp/runs")
+RUNS_FROM_API = os.environ.get("RUNS_FROM_API", "") == "true"
 UPSTREAM_URL = os.environ.get("UPSTREAM_URL", "")
 UPSTREAM_TOKEN_FILE = os.environ.get("UPSTREAM_TOKEN_FILE", "/var/run/cloud-mcp-upstream/token")
 API = "https://kubernetes.default.svc"
@@ -78,13 +81,41 @@ class NotFound(Exception):
     pass
 
 
-def load_run(project, number):
-    path = os.path.join(RUNS_DIR, "%s-%d.json" % (project, number))
+def read_kept_run(project, number):
+    """The run the results door (ADR 7) kept, ConfigMap run-<project>-<run>
+    in this namespace, read through the API server, or None. A mount would
+    show a ConfigMap made after the pod started only after a restart."""
+    with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as f:
+        own = f.read().strip()
+    with open(os.path.join(SA_DIR, "namespace"), encoding="utf-8") as f:
+        namespace = f.read().strip()
+    req = urllib.request.Request("%s/api/v1/namespaces/%s/configmaps/run-%s-%d" % (API, namespace, project, number),
+                                 headers={"Authorization": "Bearer " + own})
+    ctx = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
     try:
-        with open(path, encoding="utf-8") as f:
+        with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT, context=ctx) as r:
+            return (json.load(r).get("data") or {}).get("run.json")
+    except urllib.error.HTTPError as e:
+        e.close()
+        return None
+
+
+def load_run(project, number):
+    key = "%s-%d.json" % (project, number)
+    try:
+        with open(os.path.join(RUNS_DIR, key), encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
+        pass
+    text = None
+    if RUNS_FROM_API:
+        try:
+            text = read_kept_run(project, number)
+        except (urllib.error.URLError, OSError, ValueError):
+            text = None
+    if text is None:
         raise NotFound("no run %d in project %s" % (number, project))
+    return json.loads(text)
 
 
 def get_runs(args):

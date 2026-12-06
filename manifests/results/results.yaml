@@ -1,0 +1,157 @@
+# The results door (results.py says what it checks, ADR 7 why it exists). A
+# spec Job in the specs namespace runs a stranger's code, so it holds no
+# signing secret: it hands its results here, and this door, in triage beside
+# the receiver, signs them with the secret that stays in triage.
+#
+# Its Kubernetes token can do three things: ask the API server whether a
+# caller's token is genuine (system:auth-delegator, TokenReview), read a pod
+# and a Job in specs (which run, and which specs image by digest), and create
+# ConfigMaps in cloud-mcp, one per run, run-<project>-<run>, where the Cloud
+# MCP stand-in reads the runs on kind, where there is no Cypress Cloud to hold
+# them. It cannot update or delete one: a run kept is kept once.
+#
+# PROJECTS is the Cypress project IDs it reports: kind02, the project whose
+# specs run in the cluster in the e2e run (kind01's run on the CI runner, as
+# in layer 1).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: results
+  namespace: triage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: results-token-review
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: results
+    namespace: triage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-spec-pods
+  namespace: specs
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: results-reads-spec-pods
+  namespace: specs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-spec-pods
+subjects:
+  - kind: ServiceAccount
+    name: results
+    namespace: triage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: keep-runs
+  namespace: cloud-mcp
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: results-keeps-runs
+  namespace: cloud-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: keep-runs
+subjects:
+  - kind: ServiceAccount
+    name: results
+    namespace: triage
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: results
+  namespace: triage
+  labels:
+    app.kubernetes.io/name: results
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: results
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: results
+    spec:
+      serviceAccountName: results
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: results
+          image: docker.io/library/python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+          command: [python3, /app/results.py]
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: PROJECTS, value: kind02}
+            - {name: RESULTS_AUDIENCE, value: results.triage.heyvaldemar.com}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+            - {name: signing-secret, mountPath: /var/run/secrets/webhook, readOnly: true}
+      volumes:
+        - name: app
+          configMap:
+            name: results
+        # The receiver's signing secret, created by scripts/install.sh, never
+        # in Git. It stays in triage: the spec Job never holds it.
+        - name: signing-secret
+          secret:
+            secretName: webhook-signing
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: results
+  namespace: triage
+spec:
+  selector:
+    app.kubernetes.io/name: results
+  ports:
+    - {name: http, port: 8080, targetPort: http}

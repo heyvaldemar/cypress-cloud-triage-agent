@@ -4,6 +4,10 @@
 #   label is what admission binds to and what the other namespaces refuse.
 # cloud-mcp: the agent's door to Cypress Cloud's data.
 # notify: the agent's one way out, to Slack. It holds the Slack webhook URL.
+# specs: where the specs run, one Job per run (ADR 7). A spec is code anyone
+#   with a pull request writes, so the namespace is walled like the agents':
+#   the specs label is what admission binds to and what the receiver and the
+#   doors refuse. It holds no Secret.
 # The three doors carry the door label: admission holds them to a pinned,
 # read-only, limited shape, since each parses what a stranger or a fooled
 # agent sends.
@@ -25,6 +29,15 @@ metadata:
   name: triage-agents
   labels:
     triage.heyvaldemar.com/agents: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: specs
+  labels:
+    triage.heyvaldemar.com/specs: "true"
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
 ---
@@ -71,4 +84,13 @@ kind: ServiceAccount
 metadata:
   name: triage-agent
   namespace: triage-agents
+automountServiceAccountToken: false
+---
+# Who a spec Job is, to the results door. It gets no Kubernetes API token:
+# its Job mounts one short token, for the results door's audience.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spec-runner
+  namespace: specs
 automountServiceAccountToken: false

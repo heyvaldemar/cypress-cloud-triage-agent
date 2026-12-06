@@ -1,5 +1,6 @@
 # Everything the triage stack is made of. Triage Jobs are not here: the
-# receiver starts one per failed run, from receiver/job.json.
+# receiver starts one per failed run, from receiver/job.json. Nor are spec
+# Jobs: CI starts one per run, from specs/job.json (ADR 7).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -7,6 +8,7 @@ resources:
   - agent-dns.yaml
   - admission.yaml
   - receiver/receiver.yaml
+  - results/results.yaml
   - cloud-mcp/cloud-mcp.yaml
   - notifier/notifier.yaml
   - stand-ins/stand-ins.yaml
@@ -17,6 +19,10 @@ configMapGenerator:
     files:
       - receiver/receiver.py
       - receiver/job.json
+  - name: results
+    namespace: triage
+    files:
+      - results/results.py
   - name: triage-agent
     namespace: triage-agents
     files:

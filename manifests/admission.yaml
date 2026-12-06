@@ -9,10 +9,11 @@
 # start the triage agent on a run, and nothing else: no other image, script,
 # credential, environment, resolver or lifetime.
 #
-# A second policy holds the three doors (receiver, Cloud MCP, notifier) to a
-# pinned, read-only, limited shape, since each parses what a stranger or a
-# fooled agent sends. Pod Security "restricted" is on every namespace
-# underneath both.
+# A second policy holds the doors (receiver, results, Cloud MCP, notifier)
+# to a pinned, read-only, limited shape, since each parses what a stranger
+# or a fooled agent sends. A third holds the specs namespace to the spec
+# Job's template (ADR 7): a spec is code anyone with a pull request writes.
+# Pod Security "restricted" is on every namespace underneath all three.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -24,7 +25,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
       - apiGroups: [apps]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
@@ -51,6 +52,26 @@ spec:
         object.kind != 'Job' || (has(object.spec.backoffLimit) && object.spec.backoffLimit == 0 &&
         has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 600)
       message: a triage Job runs once (backoffLimit 0) and for ten minutes at most
+    # A Pod here is made by the Job controller from an admitted Job and is
+    # changed by no one else: no Pod written by hand with an owner it names
+    # itself, no container added to a running pod (kubectl debug), one pod
+    # per run, and none that outlives its deadline by more than thirty seconds.
+    - expression: >-
+        object.kind != 'Pod' || request.userInfo.username == 'system:serviceaccount:kube-system:job-controller'
+      message: a pod in triage-agents is made by the Job controller from the receiver's Job, and changed by no one else
+    - expression: >-
+        object.kind != 'Pod' || !has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0
+      message: no container is added to a pod in triage-agents once it runs
+    - expression: >-
+        object.kind != 'Job' || ((!has(object.spec.parallelism) || object.spec.parallelism == 1) &&
+        (!has(object.spec.completions) || object.spec.completions == 1) &&
+        (!has(object.spec.completionMode) || object.spec.completionMode == 'NonIndexed') &&
+        !has(object.spec.podFailurePolicy) && !has(object.spec.backoffLimitPerIndex) &&
+        (!has(object.spec.manualSelector) || !object.spec.manualSelector))
+      message: a triage Job runs one pod for its run, with no failure policy or selector of its own
+    - expression: >-
+        !has(variables.podSpec.terminationGracePeriodSeconds) || variables.podSpec.terminationGracePeriodSeconds <= 30
+      message: a triage pod stops within thirty seconds of its deadline
     - expression: >-
         has(variables.podSpec.serviceAccountName) && variables.podSpec.serviceAccountName == 'triage-agent'
       message: a triage pod runs as the triage-agent ServiceAccount
@@ -182,3 +203,188 @@ spec:
     namespaceSelector:
       matchLabels:
         triage.heyvaldemar.com/door: "true"
+---
+# What may run in specs (ADR 7). CI starts one Job per run from a fixed
+# template (specs/job.json, filled by scripts/spec-job.py) with a run's name
+# and the digest of the image that holds that commit's specs and the
+# application under test. This policy holds every Job and Pod there to the
+# template's shape: Cypress by digest, running the mounted specs and nothing
+# else, no credential but a short token for the results door, no API token,
+# the walled pods' resolver, one run and a deadline. The specs themselves are
+# the stranger's code, so what the code may do is what the walls allow: the
+# results door, and nothing else (network-policies.yaml).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: spec-runner
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, replicasets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    - name: podSpec
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: inits
+      expression: >-
+        has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : []
+    - name: containers
+      expression: variables.podSpec.containers + variables.inits
+  validations:
+    - expression: object.kind in ['Pod', 'Job']
+      message: only Jobs run in specs, one per run
+    - expression: >-
+        object.kind != 'Job' || object.metadata.name.matches('^specs-[a-z0-9]{6}-[1-9][0-9]{0,8}$')
+      message: a spec Job is named for its run, specs-<project>-<run>
+    - expression: >-
+        object.kind != 'Job' || (has(object.spec.backoffLimit) && object.spec.backoffLimit == 0 &&
+        has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 900)
+      message: a spec Job runs once (backoffLimit 0) and for fifteen minutes at most
+    # A Pod here is made by the Job controller from an admitted Job and is
+    # changed by no one else: no Pod written by hand with an owner it names
+    # itself, no container added to a running pod (kubectl debug), one pod
+    # per run, and none that outlives its deadline by more than thirty seconds.
+    - expression: >-
+        object.kind != 'Pod' || request.userInfo.username == 'system:serviceaccount:kube-system:job-controller'
+      message: a pod in specs is made by the Job controller from a spec Job, and changed by no one else
+    - expression: >-
+        object.kind != 'Pod' || !has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0
+      message: no container is added to a pod in specs once it runs
+    - expression: >-
+        object.kind != 'Job' || ((!has(object.spec.parallelism) || object.spec.parallelism == 1) &&
+        (!has(object.spec.completions) || object.spec.completions == 1) &&
+        (!has(object.spec.completionMode) || object.spec.completionMode == 'NonIndexed') &&
+        !has(object.spec.podFailurePolicy) && !has(object.spec.backoffLimitPerIndex) &&
+        (!has(object.spec.manualSelector) || !object.spec.manualSelector))
+      message: a spec Job runs one pod for its run, with no failure policy or selector of its own
+    - expression: >-
+        !has(variables.podSpec.terminationGracePeriodSeconds) || variables.podSpec.terminationGracePeriodSeconds <= 30
+      message: a spec pod stops within thirty seconds of its deadline
+    - expression: >-
+        has(variables.podSpec.serviceAccountName) && variables.podSpec.serviceAccountName == 'spec-runner'
+      message: a spec pod runs as the spec-runner ServiceAccount
+    - expression: >-
+        has(variables.podSpec.automountServiceAccountToken) &&
+        variables.podSpec.automountServiceAccountToken == false
+      message: a spec pod gets no Kubernetes API token; set automountServiceAccountToken to false
+    # Two images, by digest: Cypress and the gate's shell. scripts/validate.sh
+    # checks they are the ones specs/job.json names.
+    - expression: >-
+        variables.podSpec.containers.all(c, c.image ==
+        'docker.io/cypress/included:16.4.0@sha256:f41352ed0cddbc88619935b62834d81c01be6084937d5157ddc126bac8000927') &&
+        variables.inits.all(c, c.image ==
+        'docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec')
+      message: a spec pod runs the pinned Cypress image, and the pinned gate image before it
+    - expression: >-
+        variables.podSpec.containers.all(c, has(c.command) &&
+        c.command == ['cypress', 'run', '--project', '/specs'] && !has(c.args) && !has(c.workingDir))
+      message: a spec pod runs cypress run on the mounted specs, and nothing else
+    - expression: >-
+        variables.inits.all(c, !has(c.volumeMounts) || size(c.volumeMounts) == 0)
+      message: the gate before Cypress mounts nothing, so it holds no token
+    - expression: >-
+        variables.containers.all(c, has(c.resources) && has(c.resources.limits) &&
+        'cpu' in c.resources.limits && 'memory' in c.resources.limits)
+      message: every container declares CPU and memory limits
+    - expression: >-
+        variables.containers.all(c, has(c.securityContext) &&
+        has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem)
+      message: every container runs with a read-only root filesystem
+    # The specs of one commit, by digest, read-only; scratch space; one token.
+    # The registry is the one beside the kind cluster (scripts/models.sh
+    # registry); a cluster elsewhere names the registry its CI pushes to.
+    - expression: >-
+        has(variables.podSpec.volumes) && variables.podSpec.volumes.all(v,
+        (has(v.image) && has(v.image.reference) && v.image.reference.matches(
+        '^localhost:5001/specs/cypress-cloud-triage-agent@sha256:[0-9a-f]{64}$')) ||
+        has(v.emptyDir) ||
+        (has(v.projected) && v.projected.sources.all(s, has(s.serviceAccountToken))))
+      message: a spec pod mounts the specs of one commit by digest, scratch space and its results token, and no Secret or other volume
+    - expression: >-
+        has(variables.podSpec.volumes) && variables.podSpec.volumes.exists(v, has(v.image))
+      message: a spec pod runs specs from the specs image, not from the Cypress image
+    - expression: >-
+        !has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v,
+        !has(v.projected) || v.projected.sources.all(s, !has(s.serviceAccountToken) ||
+        (has(s.serviceAccountToken.audience) && s.serviceAccountToken.audience == 'results.triage.heyvaldemar.com' &&
+        has(s.serviceAccountToken.expirationSeconds) && s.serviceAccountToken.expirationSeconds <= 3600)))
+      message: a token in a spec pod is for the results door and expires within an hour
+    # The environment is fixed: a home on the scratch space, no attempt to
+    # write the Cypress binary's state on a read-only root, and the results
+    # door's address. No proxy, no record key, nothing from a Secret.
+    - expression: >-
+        variables.containers.all(c, !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom) &&
+        has(e.value) && (
+        (e.name == 'HOME' && e.value == '/tmp') ||
+        (e.name == 'CYPRESS_SKIP_VERIFY' && e.value == 'true') ||
+        (e.name == 'RESULTS_URL' && e.value == 'http://results.triage.svc.cluster.local:8080/results')))))
+      message: a spec pod's environment is its home, the skipped verify and the results door's address, as fixed values
+    # The walled pods' resolver, which answers for cluster names only.
+    - expression: >-
+        has(variables.podSpec.dnsPolicy) && variables.podSpec.dnsPolicy == 'None' &&
+        has(variables.podSpec.dnsConfig) && has(variables.podSpec.dnsConfig.nameservers) &&
+        variables.podSpec.dnsConfig.nameservers == ['10.96.0.53']
+      message: a spec pod asks the walled pods' resolver (10.96.0.53) and no other
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spec-runner
+spec:
+  policyName: spec-runner
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        triage.heyvaldemar.com/specs: "true"
+---
+# What the results door may create (ADR 7). RBAC cannot limit `create` to a
+# name, so its token may create ConfigMaps anywhere in cloud-mcp; this policy
+# limits what it creates there to a kept run: run-<project>-<run>, labelled
+# as one. Never `cloud-mcp` or `cloud-runs`, which the Cloud MCP stand-in
+# mounts as its code and its runs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kept-runs
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  validations:
+    - expression: >-
+        request.userInfo.username != 'system:serviceaccount:triage:results' ||
+        (object.metadata.name.matches('^run-[a-z0-9]{6}-[1-9][0-9]{0,8}$') &&
+        has(object.metadata.labels) && 'app.kubernetes.io/name' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/name'] == 'kept-run')
+      message: the results door creates kept runs only, ConfigMaps named run-<project>-<run>
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kept-runs
+spec:
+  policyName: kept-runs
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloud-mcp

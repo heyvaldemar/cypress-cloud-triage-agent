@@ -65,6 +65,29 @@ class DoorTest(unittest.TestCase):
     def test_a_pod_that_is_not_a_triage_pod_reads_nothing(self):
         self.assertEqual(self.result(AGENT, "something-else", call("cypress_get_runs", RUN))[0], "out_of_scope")
 
+    def test_a_run_the_results_door_just_kept_is_read_through_the_api(self):
+        # ADR 7: the mounted ConfigMap is not there yet; the API server has it.
+        asked = []
+        saved = server.read_kept_run, server.RUNS_FROM_API
+        try:
+            server.RUNS_FROM_API = True
+            server.read_kept_run = lambda project, number: asked.append("run-%s-%d" % (project, number)) or json.dumps(
+                {"summary": {"runNumber": 9, "totalFailed": 2}, "tests": [{"title": "t", "state": "failed"}]})
+            pod = "triage-kind02-9-x2b9q"
+            decision, text = self.result(AGENT, pod, call("cypress_get_failed_tests",
+                                                          {"projectId": "kind02", "runNumber": 9}))
+            self.assertEqual((decision, asked, len(json.loads(text))), ("allowed", ["run-kind02-9"], 1))
+            server.read_kept_run = lambda project, number: None
+            self.assertTrue(self.result(AGENT, pod, call("cypress_get_runs",
+                                                         {"projectId": "kind02", "runNumber": 9}))[1].startswith("Not found"))
+            # The control: without RUNS_FROM_API the API server is not asked.
+            server.RUNS_FROM_API = False
+            server.read_kept_run = lambda project, number: self.fail("asked the API server")
+            self.assertTrue(self.result(AGENT, pod, call("cypress_get_runs",
+                                                         {"projectId": "kind02", "runNumber": 9}))[1].startswith("Not found"))
+        finally:
+            server.read_kept_run, server.RUNS_FROM_API = saved
+
     def test_the_notifier_reads_any_run_summary(self):
         self.assertEqual(self.result(NOTIFIER, "notifier-abc", call("cypress_get_runs", dict(RUN, runNumber=8)))[0],
                          "allowed")

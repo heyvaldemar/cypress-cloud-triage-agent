@@ -10,6 +10,6 @@ Each record states the context, the decision, what it costs, what was considered
 | 4 | [A deterministic stand-in agent in CI, not a model](0004-a-deterministic-agent-in-ci.md) | accepted, amended by 6 |
 | 5 | [Admission holds every triage Job to the receiver's template](0005-admission-holds-the-triage-job.md) | accepted |
 | 6 | [Open models on CPU beside the stand-in, behind the same walls](0006-open-models-beside-the-control.md) | accepted |
-| 7 | [The specs run as Jobs in the cluster, walled like the agent](0007-spec-jobs-walled-like-the-agent.md) | proposed, layer 2 (December 2026) |
+| 7 | [The specs run as Jobs in the cluster, walled like the agent](0007-spec-jobs-walled-like-the-agent.md) | accepted |
 | 8 | [A live leg: a recorded run, read back through the real Cloud MCP](0008-the-live-leg.md) | accepted, amended by 9 |
 | 9 | [A live delivery: Cypress Cloud's own run.completed, through a tunnel open only while the job runs](0009-a-live-delivery-through-a-tunnel.md) | accepted |

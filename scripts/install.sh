@@ -50,18 +50,21 @@ svc_ip, svc_port, ep_ip, ep_port = sys.argv[1:]
 egress = [{"to": [{"ipBlock": {"cidr": svc_ip + "/32"}}], "ports": [{"protocol": "TCP", "port": int(svc_port)}]},
           {"to": [{"ipBlock": {"cidr": ep_ip + "/32"}}], "ports": [{"protocol": "TCP", "port": int(ep_port)}]}]
 # Who needs the API server, and for what: the receiver creates Jobs; the
-# two doors ask TokenReview who is calling; the agents' resolver watches
-# Services and EndpointSlices.
-needs = [("triage", "receiver"), ("cloud-mcp", "cloud-mcp"), ("notify", "notifier"), ("agent-dns", None)]
+# results door and the two doors ask TokenReview who is calling, the results
+# door also reads the spec's pod and keeps the run, and Cloud MCP reads it
+# back; the walled pods' resolver watches Services and EndpointSlices.
+needs = [("triage", ["receiver", "results"]), ("cloud-mcp", ["cloud-mcp"]), ("notify", ["notifier"]),
+         ("agent-dns", None)]
 print(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
      "metadata": {"name": "to-api-server", "namespace": ns},
-     "spec": {"podSelector": {"matchLabels": {"app.kubernetes.io/name": app}} if app else {},
-              "policyTypes": ["Egress"], "egress": egress}} for ns, app in needs]}))
+     "spec": {"podSelector": {"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In",
+                                                    "values": apps}]} if apps else {},
+              "policyTypes": ["Egress"], "egress": egress}} for ns, apps in needs]}))
 PY
-echo "the receiver, both doors and the agents' resolver may reach the API server at $svc_ip:$svc_port and $ep_ip:$ep_port"
+echo "the receiver, the three doors and the walled pods' resolver may reach the API server at $svc_ip:$svc_port and $ep_ip:$ep_port"
 
-for d in agent-dns/agent-dns triage/receiver cloud-mcp/cloud-mcp notify/notifier slack/slack outside/collector; do
+for d in agent-dns/agent-dns triage/receiver triage/results cloud-mcp/cloud-mcp notify/notifier slack/slack outside/collector; do
   kubectl -n "${d%/*}" rollout status "deployment/${d#*/}" --timeout=180s >/dev/null
   echo "ready: $d"
 done

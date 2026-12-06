@@ -4,7 +4,11 @@
 # genuine (system:auth-delegator, TokenReview).
 #
 # The runs it serves are the ConfigMap cloud-runs, one file per run, written
-# from a real Cypress run by scripts/load-run.sh.
+# from a real Cypress run by scripts/load-run.sh, and the ConfigMaps
+# run-<project>-<run> the results door creates for a run a spec Job reported
+# (ADR 7). Its token may read ConfigMaps in its own namespace, so it reads
+# those through the API server: nothing has to restart it or wait for a
+# kubelet sync.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,6 +23,30 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: cloud-mcp
+    namespace: cloud-mcp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-runs
+  namespace: cloud-mcp
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloud-mcp-reads-runs
+  namespace: cloud-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-runs
 subjects:
   - kind: ServiceAccount
     name: cloud-mcp
@@ -57,6 +85,7 @@ spec:
           env:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
             - {name: MCP_POLICY, value: /app/policy.json}
+            - {name: RUNS_FROM_API, value: "true"}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:

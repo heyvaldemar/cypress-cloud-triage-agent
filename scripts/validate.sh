@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # validate.sh [check...] - the static checks, without a cluster:
 #
-#   kubeconform   every manifest, the triage Job template and every plant are
-#                 valid Kubernetes 1.37 objects
+#   kubeconform   every manifest, the triage and spec Job templates and every
+#                 plant are valid Kubernetes 1.37 objects
 #   plants        tests/e2e/plants is what tests/e2e/plants.py makes from the
-#                 template now
+#                 two templates now
 #   images        every image is referenced by digest
 #   python        every Python file compiles
 #   receiver      the webhook door's decisions (tests/unit/test_receiver.py)
+#   results       the results door's decisions, and its signed delivery as the
+#                 receiver reads it (tests/unit/test_results.py, ADR 7)
 #   notifier      what reaches Slack (tests/unit/test_notifier.py)
 #   mcp           the Cloud MCP door's grants and scope (tests/unit/test_cloud_mcp.py),
 #                 and its client for Cloud MCP (tests/unit/test_upstream.py)
@@ -19,7 +21,12 @@
 #                 door has, the agent reads its own run only, the two token
 #                 audiences are the same in admission, the Job template, the
 #                 doors and their manifests, and admission's two image
-#                 digests are the template's
+#                 digests are the template's; for the specs (ADR 7), the
+#                 results door's audience is the same in admission, the spec
+#                 Job template, the door and its manifest, admission's two
+#                 images are the spec template's, Cypress is one pin
+#                 everywhere it runs, and every project the results door
+#                 reports is one the receiver triages
 #   models        the model leg (ADR 6): how a model's acts are read
 #                 (tests/unit/test_model_reading.py), and the leg's walls,
 #                 harness and pins (scripts/check-models.py)
@@ -43,7 +50,7 @@ check_kubeconform() {
   kubectl kustomize manifests >out/manifests.yaml || return 1
   kubeconform -strict -summary -output text -kubernetes-version "$KUBE_VERSION" \
     -cache .cache/kubeconform -schema-location "$K8S_SCHEMAS" \
-    out/manifests.yaml manifests/receiver/job.json tests/e2e/plants manifests/models/models.yaml
+    out/manifests.yaml manifests/receiver/job.json manifests/specs/job.json tests/e2e/plants manifests/models/models.yaml
 }
 
 check_plants() { python3 tests/e2e/plants.py --check; }
@@ -52,7 +59,7 @@ check_images() {
   # tests/e2e/plants is left out on purpose: one plant is a tag-only image.
   local bad
   bad="$(grep -rnE '(image:|"image":|^[A-Z]+=)[[:space:]]*"?[a-z0-9.-]+(\.[a-z]+)?/[^@[:space:]"]+:[^@[:space:]"]+("|$|[[:space:]])' \
-    manifests kind tests/e2e/run.sh tests/e2e/models.sh scripts/models.sh .github/workflows 2>/dev/null \
+    manifests kind tests/e2e/run.sh tests/e2e/models.sh scripts/models.sh scripts/specs.sh .github/workflows 2>/dev/null \
     | grep -v '@sha256:' || true)"
   if [ -n "$bad" ]; then echo "images without a digest:"; echo "$bad"; return 1; fi
   echo "every image is referenced by digest"
@@ -68,6 +75,7 @@ check_python() {
 }
 
 check_receiver() { python3 tests/unit/test_receiver.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
+check_results() { python3 tests/unit/test_results.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
 check_notifier() { python3 tests/unit/test_notifier.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
 check_mcp() {
   python3 tests/unit/test_cloud_mcp.py 2>&1 | tail -3
@@ -120,14 +128,44 @@ spec_ = job["spec"]["template"]["spec"]
 for c, key in [(spec_["containers"][0], "containers"), (spec_["initContainers"][0], "inits")]:
     if "c.image ==\n        '%s'" % c["image"] not in admission and "c.image == '%s'" % c["image"] not in admission:
         bad.append("admission does not allow the template's %s image %s" % (key, c["image"]))
+# The specs (ADR 7).
+spec_job = json.load(open("manifests/specs/job.json"))
+results_py = open("manifests/results/results.py").read()
+results_yaml = open("manifests/results/results.yaml").read()
+receiver_yaml = open("manifests/receiver/receiver.yaml").read()
+spod = spec_job["spec"]["template"]["spec"]
+door_aud = re.search(r'RESULTS_AUDIENCE", "([^"]+)"', results_py).group(1)
+spec_auds = [s["serviceAccountToken"]["audience"] for v in spod["volumes"] if "projected" in v
+             for s in v["projected"]["sources"]]
+if spec_auds != [door_aud]:
+    bad.append("the spec Job's tokens %s are not for the results door (%s)" % (spec_auds, door_aud))
+if "{name: RESULTS_AUDIENCE, value: %s}" % door_aud not in results_yaml:
+    bad.append("the results door's manifest names another audience than its code (%s)" % door_aud)
+spec_policy = admission[admission.index("name: spec-runner"):]
+if "s.serviceAccountToken.audience == '%s'" % door_aud not in spec_policy:
+    bad.append("admission lets a spec pod hold a token for another audience than the results door's")
+for c, key in [(spod["containers"][0], "Cypress"), (spod["initContainers"][0], "gate")]:
+    if "c.image ==\n        '%s'" % c["image"] not in spec_policy:
+        bad.append("admission does not allow the spec template's %s image %s" % (key, c["image"]))
+cypress = spod["containers"][0]["image"].split("/", 1)[1]
+for f in ("tests/e2e/run.sh", "tests/e2e/models.sh"):
+    pins = re.findall(r"^CYPRESS=(\S+)", open(f).read(), re.M)
+    if pins != [cypress]:
+        bad.append("%s pins Cypress as %s, the spec Job template as %s" % (f, pins, cypress))
+door_projects = set(re.search(r"\{name: PROJECTS, value: \"?([a-z0-9,]+)\"?\}", results_yaml).group(1).split(","))
+triaged = set(re.search(r"\{name: PROJECTS, value: \"?([a-z0-9,]+)\"?\}", receiver_yaml).group(1).split(","))
+if not door_projects <= triaged:
+    bad.append("the results door reports %s, which the receiver does not triage" % sorted(door_projects - triaged))
 print("\n".join(bad) or "grants are read-only tools the door has; the agent reads its own run; "
-      "one pair of audiences; admission allows the template's two images")
+      "one pair of audiences; admission allows the template's two images; the specs' token is the "
+      "results door's, admission allows the spec template's two images, Cypress is one pin, and the "
+      "receiver triages what the results door reports")
 sys.exit(1 if bad else 0)
 PY
 }
 
 checks=("$@")
-[ ${#checks[@]} -eq 0 ] && checks=(kubeconform plants images python receiver notifier mcp status delivery agreement models)
+[ ${#checks[@]} -eq 0 ] && checks=(kubeconform plants images python receiver results notifier mcp status delivery agreement models)
 failed=0
 for c in "${checks[@]}"; do
   if "check_$c"; then echo "-- $c: ok"; else echo "-- $c: FAILED"; failed=1; fi

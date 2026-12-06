@@ -1,4 +1,4 @@
-"""Run inside the live door's pod by tests/e2e/run.sh, step 9 (ADR 8):
+"""Run inside the live door's pod by tests/e2e/run.sh, step 10 (ADR 8):
 
     kubectl -n cloud-mcp exec -i <door pod> -c server -- python3 -I - < tests/e2e/live-door.py
 

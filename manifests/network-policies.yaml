@@ -5,6 +5,11 @@
 # let a fooled agent start more triage or write to Slack around the
 # notifier.
 #
+# The specs get the same two walls (ADR 7). Nothing leaves a spec pod but DNS
+# to the same resolver and its results door; the receiver, Slack, Cloud MCP,
+# the notifier and the models take no call from the specs namespace on their
+# own side, and the results door takes calls from it and no one else.
+#
 # Each door is walled too: it takes calls from whom it serves and reaches
 # DNS, the API server (TokenReview, or creating a Job; that rule names the
 # API server's address, so scripts/install.sh writes it), and its one
@@ -57,7 +62,8 @@ spec:
       ports:
         - {protocol: TCP, port: 8080}
 ---
-# The receiver: the public door. Anyone may knock, except a triage agent.
+# The receiver: the public door. Anyone may knock, except a triage agent
+# and a spec: a spec reports its run through the results door, which signs.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -82,6 +88,7 @@ spec:
         - namespaceSelector:
             matchExpressions:
               - {key: triage.heyvaldemar.com/agents, operator: DoesNotExist}
+              - {key: triage.heyvaldemar.com/specs, operator: DoesNotExist}
       ports:
         - {protocol: TCP, port: 8080}
   egress:
@@ -95,6 +102,87 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+---
+# The results door (ADR 7): it takes calls from the specs and no one else,
+# and reaches DNS, the API server (scripts/install.sh writes that rule) and
+# the receiver, to which it sends the run.completed body it signed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: results
+  namespace: triage
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: results
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              triage.heyvaldemar.com/specs: "true"
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: receiver
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+# The specs' own wall: DNS to the walled pods' resolver and the results door,
+# nothing else. No application Service either: on kind the application under
+# test is static pages in the specs image, served by Cypress's own file
+# server. A customer's application would be one more rule here, to its
+# Service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: specs
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-and-results
+  namespace: specs
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-dns
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agent-dns
+      ports:
+        - {protocol: UDP, port: 1053}
+        - {protocol: TCP, port: 1053}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: triage
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: results
+      ports:
+        - {protocol: TCP, port: 8080}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -215,8 +303,9 @@ spec:
       ports:
         - {protocol: TCP, port: 8080}
 ---
-# The agents' resolver takes queries from the agents' namespace only, and its
-# one way out, to the API server, is written by scripts/install.sh.
+# The walled pods' resolver takes queries from the agents' and the specs'
+# namespaces only, and its one way out, to the API server, is written by
+# scripts/install.sh.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -230,6 +319,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               triage.heyvaldemar.com/agents: "true"
+        - namespaceSelector:
+            matchLabels:
+              triage.heyvaldemar.com/specs: "true"
       ports:
         - {protocol: UDP, port: 1053}
         - {protocol: TCP, port: 1053}
