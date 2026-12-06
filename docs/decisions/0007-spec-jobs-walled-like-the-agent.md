@@ -1,6 +1,6 @@
 # 7. The specs run as Jobs in the cluster, walled like the agent
 
-- Status: accepted (first e2e run with the spec Job: [47603829007](https://github.com/heyvaldemar/cypress-cloud-triage-agent/actions/runs/47603829007) on the branch, 144 checks, none failed, 2026-12-06)
+- Status: accepted (first e2e run with the spec Job: [47603829007](https://github.com/heyvaldemar/cypress-cloud-triage-agent/actions/runs/47603829007) on the branch, 144 checks; with the review's fixes: [47606656094](https://github.com/heyvaldemar/cypress-cloud-triage-agent/actions/runs/47606656094), 158 checks, none failed; 2026-12-06)
 - Date: 2026-11-08, amended 2026-12-06 when built
 
 ## Context
