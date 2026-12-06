@@ -37,7 +37,7 @@ The e2e run keeps layer 1 as it was, under project `kind01`, and runs layer 2 be
 
 - The secret that starts a triage never shares a pod with test code.
 - A malicious spec can still fail its own run on purpose and write a note into its failure message. That is the attack layers 1 and 2 are built for, and the triage side already assumes it.
-- The results door is a new door: its own unit tests (`tests/unit/test_results.py`, its signed delivery read by the receiver's own code, its connections on real sockets), its own plants among the static checks, and its own wall. On kind it also stands where Cypress Cloud holds runs, so its token may create ConfigMaps in `cloud-mcp`; the threat model says what that allows.
+- The results door is a new door: its own unit tests (`tests/unit/test_results.py`, its signed delivery read by the receiver's own code, its connections on real sockets), its own plants among the static checks, and its own wall. On kind it also stands where Cypress Cloud holds runs, so its token may create ConfigMaps in `cloud-mcp`. RBAC cannot limit a create to a name, so a third policy, `kept-runs`, lets it create kept runs only (an automated security review of the fix commit pointed at the grant).
 - The e2e run has one more Cypress run and one more triage, and builds two small images: the commit's specs, twice, and the probe's.
 - When recording is built, the record key is exposed to the specs, as it is in any CI job that records. It allows writing runs to one project, not reading them; it is rotated in the project's settings.
 

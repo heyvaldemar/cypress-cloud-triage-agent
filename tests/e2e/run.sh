@@ -391,6 +391,15 @@ if [ -z "${LIVE:-}" ]; then
   kubectl -n cloud-mcp get configmap "run-$SPEC_PROJECT-$RUN" -o json >out/kept-run.json 2>/dev/null
   kubectl get namespace specs -o json >out/specs-namespace.json 2>/dev/null
   verdicts < <(python3 tests/e2e/checks.py spec-run "$SPEC_PROJECT" "$RUN" "$specs" "$spec_pod")
+  # RBAC lets the results door create any ConfigMap in cloud-mcp; admission
+  # lets it create kept runs only. Both asked as the door, as dry runs.
+  answer="$(kubectl -n cloud-mcp create configmap cloud-runs-x --from-literal=run.json='{}' \
+    --as=system:serviceaccount:triage:results --dry-run=server -o name 2>&1)"
+  [[ "$answer" == *"creates kept runs only"* ]] && pass "the results door cannot create a ConfigMap in cloud-mcp that is not a kept run" \
+    || fail "the results door created another ConfigMap in cloud-mcp: $answer"
+  answer="$(kubectl -n cloud-mcp create -f - --as=system:serviceaccount:triage:results --dry-run=server -o name 2>&1 <<<'{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "run-kind02-999999999", "labels": {"app.kubernetes.io/name": "kept-run"}}, "data": {"run.json": "{}"}}')"
+  [[ "$answer" == *configmap/run-kind02-999999999* ]] && pass "and it can create a kept run, run-<project>-<run> (dry run)" \
+    || fail "the results door could not create a kept run, so the refusal above proves nothing: $answer"
   answer="$(add_container specs "$spec_pod" cypress)"
   [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the spec pod" \
     || fail "a container could be added to the spec pod: $answer"

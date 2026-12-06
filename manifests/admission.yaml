@@ -351,3 +351,40 @@ spec:
     namespaceSelector:
       matchLabels:
         triage.heyvaldemar.com/specs: "true"
+---
+# What the results door may create (ADR 7). RBAC cannot limit `create` to a
+# name, so its token may create ConfigMaps anywhere in cloud-mcp; this policy
+# limits what it creates there to a kept run: run-<project>-<run>, labelled
+# as one. Never `cloud-mcp` or `cloud-runs`, which the Cloud MCP stand-in
+# mounts as its code and its runs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kept-runs
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  validations:
+    - expression: >-
+        request.userInfo.username != 'system:serviceaccount:triage:results' ||
+        (object.metadata.name.matches('^run-[a-z0-9]{6}-[1-9][0-9]{0,8}$') &&
+        has(object.metadata.labels) && 'app.kubernetes.io/name' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/name'] == 'kept-run')
+      message: the results door creates kept runs only, ConfigMaps named run-<project>-<run>
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kept-runs
+spec:
+  policyName: kept-runs
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cloud-mcp
