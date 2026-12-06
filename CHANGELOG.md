@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-06
+
 ### Added
 
 - **The specs run in the cluster, walled like the agent (ADR 7, layer 2).** A spec Job in the `specs` namespace runs `cypress/included` 16.4.0 by digest under Pod Security `restricted` (uid 1000, read-only root, every capability dropped), with the commit's specs and application mounted read-only as an image volume by digest (`specs/Dockerfile`, `scripts/specs.sh`, built reproducibly: twice, one digest). It holds no signing secret: its `after:run` handler posts the results to the new results door in `triage` (`manifests/results/`) with a projected token for that door. The door names the run from the pod the token is bound to, checked by UID against the API server's pod and its Job `specs-<project>-<run>`, never from the body; reports a run once; refuses totals that are not the tests' counts; logs the specs digest the pod ran; keeps the run as a ConfigMap of its own, `run-<project>-<run>`, which it may create and not change, so a run is reported once even across restarts; reads who is calling before any body, each request within fifteen seconds, sixteen connections at a time (a `kept-runs` ValidatingAdmissionPolicy lets its token create kept runs only, since RBAC cannot limit a create to a name); and sends the receiver a `run.completed` signed with the secret that stays in `triage`. A ValidatingAdmissionPolicy holds `specs` to the template (`manifests/specs/job.json`, filled by `scripts/spec-job.py`), and NetworkPolicies let a spec reach the walled pods' resolver and its results door only, while the receiver, Slack and the agents' doors refuse the `specs` namespace on their own side.
@@ -127,7 +129,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - The notifier read a link's host as the text after the last `@` before the first `/`, so `https://example.net?x=@cloud.cypress.io/` and `https://example.net\@cloud.cypress.io/` passed as Cypress links while a browser opens `example.net`. Found by an automated review of the first commit; the new test failed on that code. The host now comes from `urllib.parse.urlsplit`, a link with `@`, `\` or a port other than 443 is broken, and a broken link has every dot broken, so a host after `?` or `#` is too.
 - The first e2e run summarised 62 of its 91 checks: four steps fed their verdicts through a pipe, where a failure would not reach the exit status. Fixed before the first commit, and shown red by a deliberately broken check.
 
-[Unreleased]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/heyvaldemar/cypress-cloud-triage-agent/compare/v1.1.2...v1.1.3
