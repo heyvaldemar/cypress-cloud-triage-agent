@@ -23,7 +23,10 @@ while read -r name version plat url member sum; do
     continue
   fi
   file="$BIN/.downloads/$(basename "$url")"
-  curl -fsSL --retry 3 -o "$file" "$url"
+  # --retry-all-errors: without it curl retries timeouts and 5xx only, and
+  # one 403 from the release host failed scheduled e2e 47864996956 before
+  # the cluster started. A retried download still has to match its sha256.
+  curl -fsSL --retry 3 --retry-all-errors -o "$file" "$url"
   got="$(sha256 "$file")"
   if [ "$got" != "$sum" ]; then
     echo "$name $version: sha256 $got, pinned $sum. Not installing." >&2

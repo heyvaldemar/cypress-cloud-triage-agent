@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - cloudflared 2026.12.0 (from 2026.11.2) in `tunnel.lock`, released 2026-12-03. The sha256 is the same in the release notes, in GitHub's asset digest and in the file downloaded from the release. Only the live job installs it, on main, so the next scheduled live run is the one that opens the tunnel with it. The scheduled freshness check has failed on this pin since 2026-12-07.
 
+### Fixed
+
+- `scripts/install-tools.sh` retries a download that fails with any error, a 403 or 404 included, three times. Before, curl retried timeouts and 5xx answers only, and the scheduled e2e on 2026-12-07 (run 47864996956) failed before its cluster started when the release host answered 403 once to the kind download; the same URL answered 200 afterwards and nothing in the repository had changed. A retried file is still installed only if its sha256 matches `tools.lock` or `tunnel.lock`. `scripts/models.sh` already downloaded the models this way.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
