@@ -83,7 +83,7 @@ spec:
     # scripts/validate.sh checks they are the ones receiver/job.json names.
     - expression: >-
         variables.podSpec.containers.all(c, c.image ==
-        'docker.io/library/python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e') &&
+        'docker.io/library/python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5') &&
         variables.inits.all(c, c.image ==
         'docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec')
       message: a triage pod runs the pinned agent image, and the pinned gate image before it
