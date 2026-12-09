@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- cloudflared 2026.12.0 (from 2026.11.2) in `tunnel.lock`, released 2026-12-03. The sha256 is the same in the release notes, in GitHub's asset digest and in the file downloaded from the release. Only the live job installs it, on main, so the next scheduled live run is the one that opens the tunnel with it. The scheduled freshness check has failed on this pin since 2026-12-07.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
