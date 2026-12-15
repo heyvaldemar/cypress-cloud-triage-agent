@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - cloudflared 2026.12.0 (from 2026.11.2) in `tunnel.lock`, released 2026-12-03. The sha256 is the same in the release notes, in GitHub's asset digest and in the file downloaded from the release. Only the live job installs it, on main, so the next scheduled live run is the one that opens the tunnel with it. The scheduled freshness check has failed on this pin since 2026-12-07.
+- `python:3.13-alpine` to `sha256:b47659d21a60…` everywhere it runs (the receiver, the triage Job, the doors, the notifier, the stand-ins and the triage policy in `manifests/admission.yaml`), and in the triage plants made from the template. Docker re-published the tag on 2026-12-08 on Alpine 3.25.0 (from 3.24.4), with the same Python 3.13.18; OpenSSL 3.5.10, busybox 1.38.0 and zlib 1.4 come with it. On 2026-12-11 the tag moved again, to rebuild the riscv64 image only: the linux/amd64 and linux/arm64 images in it are the ones of 2026-12-08, by digest. The digest was read from the registry, from Docker Hub and from docker-library's repo-info, and the three agree. Merged no earlier than 2026-12-14 20:09 UTC, three days after the tag's last push.
+- kubectl v1.37.4 (from v1.37.3) in `tools.lock`, released 2026-12-09. Both hashes are the same in `dl.k8s.io`'s own `.sha256` files and in the downloaded binaries.
 
 ### Fixed
 
