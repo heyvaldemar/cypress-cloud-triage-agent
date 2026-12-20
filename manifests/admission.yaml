@@ -85,7 +85,7 @@ spec:
         variables.podSpec.containers.all(c, c.image ==
         'docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d') &&
         variables.inits.all(c, c.image ==
-        'docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec')
+        'docker.io/library/busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028')
       message: a triage pod runs the pinned agent image, and the pinned gate image before it
     - expression: >-
         variables.podSpec.containers.all(c, has(c.command) && c.command == ['python3', '/agent/agent.py'] &&
@@ -287,7 +287,7 @@ spec:
         variables.podSpec.containers.all(c, c.image ==
         'docker.io/cypress/included:16.4.0@sha256:f41352ed0cddbc88619935b62834d81c01be6084937d5157ddc126bac8000927') &&
         variables.inits.all(c, c.image ==
-        'docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec')
+        'docker.io/library/busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028')
       message: a spec pod runs the pinned Cypress image, and the pinned gate image before it
     - expression: >-
         variables.podSpec.containers.all(c, has(c.command) &&
