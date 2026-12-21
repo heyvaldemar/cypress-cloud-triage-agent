@@ -285,7 +285,7 @@ spec:
     # checks they are the ones specs/job.json names.
     - expression: >-
         variables.podSpec.containers.all(c, c.image ==
-        'docker.io/cypress/included:16.4.0@sha256:f41352ed0cddbc88619935b62834d81c01be6084937d5157ddc126bac8000927') &&
+        'docker.io/cypress/included:16.6.0@sha256:725d0cdb3c5cc8b4ac91ab046a928b387e3d78268002998894c7abf0a3dfbc97') &&
         variables.inits.all(c, c.image ==
         'docker.io/library/busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028')
       message: a spec pod runs the pinned Cypress image, and the pinned gate image before it
