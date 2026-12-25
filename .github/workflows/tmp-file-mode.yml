@@ -1,0 +1,38 @@
+name: The model image under two umasks (temporary)
+
+# Does the image's digest follow the mode the downloaded file is given? A
+# Linux workstation's guest built granite-4.0-1b as sha256:6df06447..., and
+# the lock pins sha256:8fd3132c....
+
+on:
+  push:
+    branches: [model-file-mode]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: umask ${{ matrix.umask }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        umask: ["0022", "0002"]
+    env:
+      WITH: ${{ matrix.umask }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build it
+        run: |
+          image="$(sed -n 's/^REGISTRY_IMAGE=//p' scripts/models.sh)"
+          docker run -d --name kind-registry -p 127.0.0.1:5001:5000 "$image" > /dev/null
+          for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:5001/v2/ && break; sleep 1; done
+          echo "the runner's own umask: $(umask)"
+          umask "$WITH"
+          ./scripts/models.sh build granite-4.0-1b || echo "build said no: $?"
+          stat -c 'mode %a, owner %u:%g' .cache/models/granite-4.0-1b/model.gguf
+          echo "umask $WITH built $(cat .cache/models/granite-4.0-1b.digest)"
