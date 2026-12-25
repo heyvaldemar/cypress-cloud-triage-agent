@@ -72,3 +72,4 @@
 "manifests/results/results.py"	"    timeout = READ_TIMEOUT"	"    timeout = None"	"results"	"a results door that waits forever on a socket that sends nothing"
 "manifests/results/results.py"	"        auth = self.headers.get(\"Authorization\", \"\")\n"	"        self.rfile.read(length)\n        auth = self.headers.get(\"Authorization\", \"\")\n"	"results"	"a results door that reads a stranger's body before it asks who is calling"
 "manifests/results/results.py"	"        if kept == 409:"	"        if False:"	"results"	"a results door that reports a run again after a restart"
+"scripts/models.sh"	"    chmod 0644 \"$dir/model.gguf\"\n"	""	"models"	"a model image whose digest follows the umask of the machine that built it"

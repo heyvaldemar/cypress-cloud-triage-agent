@@ -61,6 +61,10 @@ case "$cmd" in
       curl -fL --retry 3 --retry-all-errors -o "$dir/model.gguf" "$url"
     fi
     [ "$(sha256 "$dir/model.gguf")" = "$sha" ] || { echo "$MODEL: the file's sha256 is not the pinned $sha" >&2; exit 1; }
+    # The image keeps the file's mode, and that follows the umask it was
+    # downloaded under: 0644 on a GitHub runner, 0664 for Ubuntu's own users.
+    # The pinned digest is the image of a 0644 file.
+    chmod 0644 "$dir/model.gguf"
     cp "$ROOT/models/Dockerfile" "$dir/Dockerfile"
     docker buildx inspect models >/dev/null 2>&1 \
       || docker buildx create --name models --driver docker-container --driver-opt "image=$BUILDKIT" >/dev/null
