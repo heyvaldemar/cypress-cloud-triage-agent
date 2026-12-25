@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - `scripts/install-tools.sh` retries a download that fails with any error, a 403 or 404 included, three times. Before, curl retried timeouts and 5xx answers only, and the scheduled e2e on 2026-12-07 (run 47864996956) failed before its cluster started when the release host answered 403 once to the kind download; the same URL answered 200 afterwards and nothing in the repository had changed. A retried file is still installed only if its sha256 matches `tools.lock` or `tunnel.lock`. `scripts/models.sh` already downloaded the models this way.
+- `scripts/models.sh build` makes the pinned image under any umask. The image keeps the mode of the downloaded model file, and the pins are the image of a 0644 file, which is what a GitHub runner's umask gives. Ubuntu gives its own users 0002, so there the file was 0664, the digest another one, and the build stopped with "The build is not reproducible". Found on a Linux workstation running v1.2.1 for [agent-security-benchmark](https://github.com/heyvaldemar/agent-security-benchmark), and shown on a runner with umask 0002 (run 51809594045): the same other digest, `sha256:6df064479cc5…`. The file is now set to 0644 before the build, no pin changes, every model leg of the e2e builds from a 0664 file, and a planted violation holds the static check to it.
 
 ## [1.3.0] - 2026-12-06
 

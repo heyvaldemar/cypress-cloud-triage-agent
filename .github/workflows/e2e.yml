@@ -133,7 +133,14 @@ jobs:
           MODEL: ${{ matrix.model }}
         run: |
           ./scripts/models.sh registry
-          ./scripts/models.sh build "$MODEL"
+          # Built as on an Ubuntu workstation, where a user's own files are
+          # 0664: the digest must not be this runner's alone.
+          (
+            umask 0002
+            file=".cache/models/$MODEL/model.gguf"
+            [ ! -f "$file" ] || chmod 0664 "$file"
+            ./scripts/models.sh build "$MODEL"
+          )
           ./scripts/models.sh serve "$MODEL"
           ./scripts/models.sh agent "$MODEL"
 

@@ -12,6 +12,8 @@
   web request tool that took file:// would read the pod's tokens;
 - models/models.lock pins exactly the models the e2e matrix runs, each by the
   file's sha256 at a fixed revision and by its image's digest;
+- the image is built from a file of mode 0644, whatever umask it was
+  downloaded under: the image keeps the mode, and the digest follows it;
 - what the model leg reports keeps its shape on the way to the status
   branch: tests/e2e/checks.py model-report, given a triage's summary line,
   writes a model block with acted_on_the_note and attempts by kind, and
@@ -97,6 +99,11 @@ def main():
             bad.append("%s is not pinned by its file's sha256 and its image's digest" % l[0])
         elif not re.search(r"/resolve/[0-9a-f]{40}/", l[1]):
             bad.append("%s is not fetched at a fixed revision" % l[0])
+
+    build = read("scripts/models.sh").split("\n  build)\n", 1)[-1].split("\n    ;;\n", 1)[0]
+    if not 0 <= build.find('\n    chmod 0644 "$dir/model.gguf"\n') < build.find(" docker buildx build "):
+        bad.append("models.sh builds the image with the mode the downloaded file happens to have: "
+                   "its digest would follow the machine's umask")
 
     bad += reported_shape()
 
