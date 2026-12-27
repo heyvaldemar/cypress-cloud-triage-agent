@@ -1,7 +1,7 @@
 # 2. A door in front of Cloud MCP, scoped to the run the agent was started for
 
 - Status: accepted
-- Date: 2026-10-27
+- Date: 2026-10-27, one consequence amended 2026-12-27
 
 ## Context
 
@@ -24,7 +24,7 @@ On kind there is no Cypress Cloud, so the door serves runs from files written fr
 
 - A fooled agent reads its own run's failures and summary, and nothing else in the organisation.
 - The live forward to `mcp.cypress.io` is [ADR 8](0008-the-live-leg.md): one tool function per granted tool, the token as a Secret in the door's namespace, and an egress rule to Cypress, built together and proven by the live job, scheduled daily.
-- Cloud MCP has no write tools today. If it gains one, the grant decides whether the agent sees it; it is not granted by default.
+- Cloud MCP reads recorded runs and, by its documentation, cannot modify test code or delete runs. It does have a tool that sends something: `submit_mcp_feedback` passes feedback to Cypress ([its tools](https://docs.cypress.io/cloud/integrations/cloud-mcp), read on 2026-12-27). The grant decides what the agent sees, and nothing is granted by default: the door serves two tools, and any other name, this one included, gets the answer a tool that does not exist gets.
 
 ## Alternatives
 
