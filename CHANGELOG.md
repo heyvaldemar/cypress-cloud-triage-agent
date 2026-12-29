@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- A receiver that could not read its own API token, or the API server's CA, closed the delivery's connection without an answer and kept the run as started, so a retry was told that its triage was already there. 1.4.0 fixed the same for an API server that gives no answer, and named this case in its release notes as not solved. It now answers 503 and forgets the run.
+- The receiver's log said `API server answered 0` where the API server gave no answer. It now says that there was none, or that the API server was not asked because the door could not read its own files, and quotes a status only where there was one.
+
+### Changed
+
+- The README and AGENTS.md count a hundred and twelve planted violations: one for each of the two.
+
 ## [1.4.0] - 2026-12-29
 
 ### Security
