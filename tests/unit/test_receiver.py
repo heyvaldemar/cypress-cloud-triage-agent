@@ -10,9 +10,11 @@ would prove nothing.
 import importlib.util
 import json
 import os
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "manifests"))  # the doors' shared doorway.py
 spec = importlib.util.spec_from_file_location("receiver", os.path.join(ROOT, "manifests/receiver/receiver.py"))
 receiver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receiver)

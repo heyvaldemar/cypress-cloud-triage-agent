@@ -36,6 +36,8 @@ author are text anyone with a pull request writes, and the agent reads what
 it needs through the Cloud MCP door. Admission holds the Job to the
 template's shape whatever this server sends (manifests/admission.yaml).
 
+Anyone can open connections to this door: doorway.py bounds what one costs.
+
 Every decision is one JSON line on stdout. Standard library only, on a
 pinned python:3.13-alpine.
 """
@@ -50,7 +52,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import doorway
+from doorway import audit
 
 SECRET_FILE = os.environ.get("SIGNING_SECRET_FILE", "/var/run/secrets/webhook/secret")
 JOB_TEMPLATE = os.environ.get("JOB_TEMPLATE", "/etc/receiver/job.json")
@@ -190,28 +194,12 @@ DOOR = None
 TEMPLATE = None
 
 
-def audit(**line):
-    line["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(json.dumps(line, sort_keys=True), flush=True)
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class Handler(doorway.Handler):
     server_version = "triage-receiver"
-    sys_version = ""
-
-    def log_message(self, *_):
-        pass  # the audit line is the log
-
-    def send(self, status, body):
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     def do_GET(self):
+        # Not the kubelet's, which has a port of its own: whoever stands in
+        # front of this door asks here whether it is up (scripts/live.sh).
         if self.path == "/healthz":
             return self.send(200, {"ok": True})
         self.send(405, {"error": "POST only"})
@@ -222,10 +210,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length < 0 or length > MAX_BODY:
-            self.close_connection = True
             audit(decision="too_large", status=413)
             return self.send(413, {"error": "the body is larger than %d bytes" % MAX_BODY})
-        raw = self.rfile.read(length) if length else b""
+        try:
+            raw = self.rfile.read(length) if length else b""
+        except TimeoutError:
+            audit(decision="too_slow", status=408)
+            return self.send(408, {"error": "the request was not read within its time"})
         if self.path != "/webhook":
             return self.send(404, {"error": "not found"})
         v = DOOR.check(self.headers, raw)
@@ -257,9 +248,7 @@ def main():
     with open(JOB_TEMPLATE, encoding="utf-8") as f:
         TEMPLATE = json.load(f)
     port = int(os.environ.get("PORT", "8080"))
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    audit(event="listening", port=port, projects=sorted(DOOR.projects), namespace=NAMESPACE)
-    httpd.serve_forever()
+    doorway.serve(Handler, port, projects=sorted(DOOR.projects), namespace=NAMESPACE)
 
 
 if __name__ == "__main__":

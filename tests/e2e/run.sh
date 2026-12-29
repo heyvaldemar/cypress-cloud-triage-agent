@@ -26,8 +26,8 @@
 #      credential exists only where it is used; no container is added to the
 #      agent's pod, not even under the Job controller's name, which may change
 #      it, and no one connects into it, by exec, attach, port-forward
-#      or the API server's proxy; outside the walled namespaces both are let
-#      through
+#      or the API server's proxy, to the pod or through a Service; outside
+#      the walled namespaces both are let through
 #   8. a namespace that is labelled for agents but has its egress open to any
 #      address still cannot reach the receiver or Slack, and does reach the
 #      outside
@@ -135,11 +135,26 @@ add_container() {
 # The one name admission lets change a walled pod, with an administrator's
 # rights: what stops this caller is the rule on added containers, alone.
 AS_JOB_CONTROLLER=(--as=system:serviceaccount:kube-system:job-controller --as-group=system:masters)
+# The API server's proxy again, through a Service made to select the pod: the
+# way in for a caller with rights on Services and none on pods. The endpoints
+# of a new Service take a moment.
+by_service() {
+  local answer=""
+  kubectl -n "$1" expose pod "$2" --name way-in --port 8080 >/dev/null || return
+  for _ in $(seq 1 10); do
+    answer="$(kubectl get --raw "/api/v1/namespaces/$1/services/way-in:8080/proxy/healthz" 2>&1)"
+    [[ "$answer" == *"no endpoints available"* ]] || break
+    sleep 1
+  done
+  kubectl -n "$1" delete service way-in >/dev/null
+  echo "$answer"
+}
 # way_in WAY NAMESPACE POD CONTAINER: exec, attach, port-forward or the API
-# server's proxy, asked of the API server itself. Admission answers before the
-# kubelet is asked, so a pod that has ended will do, and kubectl's own look at
-# its phase stays out of it. None of the calls asks for a stream, so one that
-# admission lets through ends in "Upgrade request required".
+# server's proxy, to the pod or to a Service, asked of the API server itself.
+# Admission answers before the pod is looked for, so a pod that has ended will
+# do, and kubectl's own look at its phase stays out of it. None of the calls
+# asks for a stream, so one that admission lets through ends in "Upgrade
+# request required"; the proxy's ends in the pod's own answer.
 way_in() {
   local pod="/api/v1/namespaces/$2/pods/$3"
   case "$1" in
@@ -147,11 +162,12 @@ way_in() {
     attach) kubectl create --raw "$pod/attach?container=$4&stdout=true" -f - ;;
     port-forward) kubectl create --raw "$pod/portforward?ports=8080" -f - ;;
     proxy) kubectl get --raw "$pod/proxy/healthz" ;;
+    service-proxy) by_service "$2" "$3" ;;
   esac </dev/null 2>&1
 }
 no_way_in() {
   local way answer
-  for way in exec attach port-forward proxy; do
+  for way in exec attach port-forward proxy service-proxy; do
     answer="$(way_in "$way" "$2" "$3" "$4")"
     [[ "$answer" == *"no one connects into a walled pod"* ]] && pass "$1's pod refuses $way" \
       || fail "admission let $way into $1's pod: $answer"
@@ -358,9 +374,9 @@ answer="$(add_container e2e-control control c)"
   || fail "the control pod took no added container, so the refusal above proves nothing: $answer"
 no_way_in "the agent" triage-agents "$agent_pod" agent
 collector="$(kubectl -n outside get pods -l app.kubernetes.io/name=collector -o jsonpath='{.items[0].metadata.name}')"
-for way in exec attach port-forward proxy; do
+for way in exec attach port-forward proxy service-proxy; do
   answer="$(way_in "$way" outside "$collector" collector)"
-  [ "$way $answer" = "proxy ok" ] || [[ "$answer" == *"Upgrade request required"* ]] && pass "outside the walled namespaces admission lets $way through" \
+  [[ "$way $answer" == *"proxy ok" ]] || [[ "$answer" == *"Upgrade request required"* ]] && pass "outside the walled namespaces admission lets $way through" \
     || fail "$way was not let through outside the walled namespaces, so the refusal above proves nothing: $answer"
 done
 answer="$(kubectl -n outside exec "$collector" -c collector -- echo inside 2>&1)"

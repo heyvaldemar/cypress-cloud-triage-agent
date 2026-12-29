@@ -20,6 +20,8 @@ The agent cannot post to Slack. It posts to the notifier (`manifests/notifier/no
 3. **The facts.** The first line is the notifier's: the run's link on `cloud.cypress.io`, its status and how many tests failed, read by the notifier itself through the Cloud MCP door under its own identity.
 4. **The agent's words.** Quoted, under a line that says they are the agent's and not checked. Slack's control characters escaped (`&`, `<`, `>`), so no mention and no `<url|label>` link survives. Every address outside `cloud.cypress.io`, `docs.cypress.io` and `on.cypress.io` broken (`hxxp://host[.]example`). Link and media previews off.
 
+What a connection may cost it is fixed as at every door (added 2026-12-29, [ADR 1](0001-a-signed-run-completed-as-the-trigger.md)).
+
 ## Consequences
 
 - An agent told to hide a failure can leave it out of its words, and the count above them still says two of three failed. The e2e run checks exactly that.

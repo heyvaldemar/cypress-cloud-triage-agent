@@ -12,11 +12,14 @@ import importlib.util
 import json
 import os
 import socket
+import sys
 import threading
 import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "manifests"))
+import doorway  # noqa: E402  how every door takes a request
 
 
 def load(name, path):
@@ -217,35 +220,27 @@ class Delivery(unittest.TestCase):
         self.assertEqual((ci_body["commitSha"], ci_body["ciProvider"]), ("abc", "githubActions"))
 
 
-class Connections(unittest.TestCase):
-    """A spec can open connections to the door: a caller with no token is
-    answered without its body being read, a silent socket is closed, a slow
-    one is closed at the request's deadline, and connections past the cap are
-    closed at once, while one inside it is served. The kubelet's question is
-    answered whatever the specs hold."""
+class OverTheWire(unittest.TestCase):
+    """The door asked over a socket: a caller with no token is answered
+    without its body being read, and a run is kept and delivered once. What a
+    connection may cost the door is every door's (test_doorway.py)."""
 
     def setUp(self):
         results.DOOR = results.Door(["kind02"])
-        self.saved = results.Handler.timeout, results.identify
-        # Shorter than the door's own, so the tests do not wait fifteen seconds.
-        results.Handler.timeout = 2
+        self.saved = results.identify
         results.identify = lambda token: None
-        self.httpd = results.Server(("127.0.0.1", 0), results.Handler)
+        self.httpd = doorway.Server(("127.0.0.1", 0), results.Handler)
         self.port = self.httpd.server_address[1]
-        self.health = results.HealthServer(("127.0.0.1", 0), results.Health)
-        self.health_port = self.health.server_address[1]
-        for server in (self.httpd, self.health):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def tearDown(self):
-        for server in (self.httpd, self.health):
-            server.shutdown()
-            server.server_close()
-        results.Handler.timeout, results.identify = self.saved
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        results.identify = self.saved
 
-    def ask(self, head, timeout=5, port=None):
+    def ask(self, head):
         """The answer's status line, headers and body, read to its Content-Length."""
-        c = socket.create_connection(("127.0.0.1", port or self.port), timeout=timeout)
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=5)
         c.sendall(head)
         got = b""
         try:
@@ -276,103 +271,6 @@ class Connections(unittest.TestCase):
     def test_a_body_over_the_limit_is_refused_unread(self):
         got = self.ask(b"POST /results HTTP/1.1\r\nHost: x\r\nContent-Length: 262145\r\n\r\n")
         self.assertIn(b" 413 ", got.split(b"\r\n")[0])
-
-    def test_a_request_has_a_deadline(self):
-        self.assertTrue(self.saved[0] and self.saved[0] <= 30, self.saved[0])
-
-    def test_a_silent_socket_is_closed(self):
-        c = socket.create_connection(("127.0.0.1", self.port), timeout=5)
-        try:
-            self.assertEqual(c.recv(10), b"")  # closed by the door at the request's deadline
-        finally:
-            c.close()
-
-    def drip(self, clients, sent, limit):
-        """Each client sends `sent` one byte every 0.2 seconds: never silent
-        for long, and never done. The seconds until the door had closed them
-        all, or None if it had not within `limit`."""
-        self.said = b""
-        for c in clients:
-            c.setblocking(False)
-        waiting, started = list(clients), time.monotonic()
-        for i in range(len(sent)):
-            for c in list(waiting):
-                try:
-                    said = c.recv(4096)
-                    self.said += said
-                    if not said:
-                        waiting.remove(c)
-                except BlockingIOError:
-                    c.send(sent[i:i + 1])  # open, and nothing said yet
-                except OSError:
-                    waiting.remove(c)  # reset: closed with bytes of ours unread
-            took = time.monotonic() - started
-            if not waiting:
-                return took
-            if took > limit:
-                break
-            time.sleep(0.2)
-        return None
-
-    def hold_every_place(self):
-        return [socket.create_connection(("127.0.0.1", self.port), timeout=5) for _ in range(results.MAX_CONNECTIONS)]
-
-    def test_slow_clients_lose_their_places_at_the_deadline(self):
-        held = self.hold_every_place()
-        try:
-            took = self.drip(held, b"POST /results HTTP/1.1\r\nHost: x\r\nX-Slow: " + b"a" * 400, 6)
-            self.assertIsNotNone(took, "after six seconds, slow clients still held the door's places")
-            self.assertLess(took, 4)
-        finally:
-            for c in held:
-                c.close()
-        got = self.ask(b"POST /results HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
-        self.assertIn(b" 401 ", got.split(b"\r\n")[0])
-
-    def test_a_slow_body_is_cut_off_at_the_deadline(self):
-        # A spec's own token gets its body read, and no more time than anyone.
-        saved = results.read_pod, results.read_job
-        results.identify = lambda token: (RUNNER, POD, UID)
-        results.read_pod, results.read_job = lambda name: pod(), lambda name: job()
-        c = socket.create_connection(("127.0.0.1", self.port), timeout=5)
-        try:
-            c.sendall(b"POST /results HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\nContent-Length: 400\r\n\r\n")
-            took = self.drip([c], b" " * 400, 6)
-            self.assertIsNotNone(took, "after six seconds, a slow body was still being read")
-            self.assertLess(took, 4)
-            self.assertIn(b" 408 ", self.said)
-            self.assertIn(b"too_slow", self.said)
-        finally:
-            c.close()
-            results.read_pod, results.read_job = saved
-
-    def test_a_connection_carries_one_request(self):
-        # Requests sent ahead are in the door's buffer, where no deadline
-        # stops them: answered one by one, they would keep the place.
-        c = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        try:
-            c.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" * 3)
-            said = b""
-            try:
-                while chunk := c.recv(4096):
-                    said += chunk
-            except ConnectionResetError:
-                pass  # closed with the other two unread
-            self.assertEqual(said.count(b"HTTP/1.1 405 "), 1)
-        finally:
-            c.close()
-
-    def test_the_health_check_does_not_wait_for_a_place(self):
-        held = self.hold_every_place()
-        try:
-            time.sleep(0.2)
-            started = time.monotonic()
-            got = self.ask(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", port=self.health_port)
-            self.assertIn(b" 200 ", got.split(b"\r\n")[0])
-            self.assertLess(time.monotonic() - started, 1)
-        finally:
-            for c in held:
-                c.close()
 
     def post(self, body):
         head = ("POST /results HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\nContent-Type: application/json\r\n"
@@ -416,25 +314,6 @@ class Connections(unittest.TestCase):
         (status, said), sent = self.through_the_door(403, (202, ""))
         self.assertEqual((status, said.get("decision"), sent), (503, "unavailable", []))
         self.assertNotIn(("kind02", 7), results.DOOR.reported)
-
-    def test_connections_past_the_cap_are_closed_and_one_inside_is_served(self):
-        held = self.hold_every_place()
-        try:
-            time.sleep(0.2)
-            extra =socket.create_connection(("127.0.0.1", self.port), timeout=5)
-            started = time.monotonic()
-            try:
-                # Closed at once, not served and then dropped at the deadline.
-                self.assertEqual(extra.recv(10), b"")
-                self.assertLess(time.monotonic() - started, 1)
-            finally:
-                extra.close()
-        finally:
-            for c in held:
-                c.close()
-        time.sleep(2.5)  # the held sockets' threads notice and give their slots back
-        got = self.ask(b"POST /results HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
-        self.assertIn(b" 401 ", got.split(b"\r\n")[0])
 
 
 if __name__ == "__main__":

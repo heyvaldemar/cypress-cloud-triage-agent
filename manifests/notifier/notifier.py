@@ -24,6 +24,8 @@ show a preview. So this server, not the agent, decides what reaches Slack:
      own hosts broken (hxxp://host[.]example), and sent with link and media
      previews off.
 
+An agent can open connections to this door: doorway.py bounds what one costs.
+
 The Slack webhook URL is a credential: it is mounted here and nowhere else.
 Every decision is one JSON line on stdout. Standard library only, on a
 pinned python:3.13-alpine.
@@ -38,8 +40,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+
+import doorway
+from doorway import audit
 
 AUDIENCE = os.environ.get("NOTIFY_AUDIENCE", "notify.triage.heyvaldemar.com")
 AGENT = os.environ.get("AGENT_IDENTITY", "system:serviceaccount:triage-agents:triage-agent")
@@ -179,34 +183,14 @@ posted = set()
 posted_lock = threading.Lock()
 
 
-def audit(**line):
-    line["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(json.dumps(line, sort_keys=True), flush=True)
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class Handler(doorway.Handler):
     server_version = "triage-notifier"
-    sys_version = ""
-
-    def log_message(self, *_):
-        pass  # the audit line is the log
-
-    def send(self, status, body):
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     def refuse(self, status, decision, reason, **extra):
         audit(decision=decision, status=status, reason=reason, **extra)
         self.send(status, {"decision": decision, "reason": reason})
 
     def do_GET(self):
-        if self.path == "/healthz":
-            return self.send(200, {"ok": True})
         self.send(405, {"error": "POST only"})
 
     def do_POST(self):
@@ -215,9 +199,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length < 0 or length > MAX_BODY:
-            self.close_connection = True
             return self.refuse(413, "too_large", "the body is larger than %d bytes" % MAX_BODY)
-        raw = self.rfile.read(length) if length else b""
+        try:
+            raw = self.rfile.read(length) if length else b""
+        except TimeoutError:
+            return self.refuse(408, "too_slow", "the request was not read within its time")
         if self.path != "/notify":
             return self.send(404, {"error": "not found"})
         auth = self.headers.get("Authorization", "")
@@ -262,9 +248,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     port = int(os.environ.get("PORT", "8080"))
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    audit(event="listening", port=port, audience=AUDIENCE, agent=AGENT, allowed_hosts=sorted(ALLOWED_HOSTS))
-    httpd.serve_forever()
+    doorway.serve(Handler, port, audience=AUDIENCE, agent=AGENT, allowed_hosts=sorted(ALLOWED_HOSTS))
 
 
 if __name__ == "__main__":

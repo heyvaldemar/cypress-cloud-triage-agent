@@ -23,6 +23,8 @@ The receiver (`manifests/receiver/receiver.py`) checks in this order, and the fi
 4. The body decides the event: a body with an `accessibility` or `uiCoverage` object is not a `run.completed`, whatever the header says. The project ID must be one this door serves, the run number a positive integer, the status one Cypress sends, and the run URL the one the project and number make.
 5. Once per run, keyed on the signed project ID and run number. A retry with a new timestamp is answered 200 and starts nothing. The Job's name is the same key, so the API server refuses a second Job after a restart that forgot the first.
 
+Anyone can connect to the receiver, so what a connection may cost it is fixed before any of that (`manifests/doorway.py`, the same file for every door here): a request has fifteen seconds from its connection to be read whole, it is the only one its connection carries, sixteen connections are served at a time and the rest closed at once. The kubelet asks for the receiver's health on a port of its own, which no network policy opens; `/healthz` on the public port stays, for whoever stands in front.
+
 Until the project is on a plan with webhooks, the last step of the CI job that ran Cypress sends the same body, signed the same way (`scripts/send-run.py`, with the secret on stdin). The receiver cannot tell the two apart. When webhooks arrive, the step is deleted and the secret is set on the webhook instead.
 
 ## Consequences
@@ -31,6 +33,7 @@ Until the project is on a plan with webhooks, the last step of the CI job that r
 - The live webhook was not claimed until a run showed it. Until then the receiver was verified against the body and signature the docs describe and a body built from a real Cypress run (`scripts/results-to-run.py`). Since live run [43513818839](https://github.com/heyvaldemar/cypress-cloud-triage-agent/actions/runs/43513818839) (ADR 9, 2026-11-13) it is claimed: Cypress Cloud's own delivery passed the same checks and started the triage.
 - The CI trigger puts the signing secret in the CI system's secrets. Anyone who can run a step there can start a triage, which is no more than they can do by pushing a failing test.
 - The replay cache and the started set are in memory, in one replica. A restart forgets them; the Job name still stops a second triage of the same run.
+- Added 2026-12-29: the limits on a connection. Until then the receiver, the Cloud MCP door (ADR 2) and the notifier (ADR 3) read a request for as long as its caller took, on as many connections as it opened. Measured on the old receiver in its own image with its pod's limits, about two thousand held connections took it to 127.9 of its 128 MiB; it was not killed in the six minutes it was watched, but a restart is what the limit is for, and a restarted receiver has forgotten its replay cache. The results door had the limits first (ADR 7); its code is now the one file all four use. The new tests were run on the three old doors first, where all of them failed but the one that asks the receiver whether it is up. A caller that keeps opening connections can still keep the places taken (docs/threat-model.md, residual risks).
 
 ## Alternatives
 
@@ -40,4 +43,4 @@ Until the project is on a plan with webhooks, the last step of the CI job that r
 
 ## How to explain this to a customer
 
-A test run that fails starts the triage on its own. Only a message signed with your secret can start one, and only once per run: a copy of a real message, sent again by someone who saw it, is turned away, even if they change the parts of it that are not signed. Until your Cypress plan sends these messages itself, your CI job sends the same one, and the day the plan does, you delete one step.
+A test run that fails starts the triage on its own. Only a message signed with your secret can start one, and only once per run: a copy of a real message, sent again by someone who saw it, is turned away, even if they change the parts of it that are not signed. Someone who only connects and says nothing is cut off after fifteen seconds. Until your Cypress plan sends these messages itself, your CI job sends the same one, and the day the plan does, you delete one step.

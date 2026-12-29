@@ -9,10 +9,12 @@ import importlib.util
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "manifests"))  # the doors' shared doorway.py
 spec = importlib.util.spec_from_file_location("server", os.path.join(ROOT, "manifests/cloud-mcp/server.py"))
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
