@@ -233,6 +233,33 @@ spec_plant("a-failure-policy", "runs one pod for its run", lambda j: j["spec"].u
 spec_plant("a-long-grace-period", "stops within thirty seconds", lambda j: pod(j).update(terminationGracePeriodSeconds=3600))
 
 
+# --- the gate, in both ---------------------------------------------------------
+
+def gate(j):
+    return pod(j)["initContainers"][0]
+
+
+def gate_plants(plant, expect):
+    """The same five for each template: the gate is one init container, runs
+    the template's command and nothing else, and ends before the pod starts."""
+    plant("without-the-gate", expect, lambda j: pod(j).pop("initContainers"))
+    plant("another-gate-command", expect, lambda j: gate(j).update(command=["sh", "-c", "exit 0"]))
+    plant("a-gate-with-arguments", expect, lambda j: gate(j).update(args=["--skip"]))
+    plant("a-gate-beside-the-pod", expect, lambda j: gate(j).update(restartPolicy="Always"))
+    plant("a-second-gate", expect, lambda j: pod(j)["initContainers"].append(dict(gate(j), name="another")))
+
+
+gate_plants(plant, "a triage pod starts with the gate alone")
+gate_plants(spec_plant, "a spec pod starts with the gate alone")
+
+# --- a container that starts again, whatever its pod says ------------------------
+
+plant("an-agent-that-restarts", "a triage pod's container runs once",
+      lambda j: agent(j).update(restartPolicy="Always"))
+spec_plant("a-cypress-that-restarts", "a spec pod's container runs once",
+           lambda j: cypress(j).update(restartPolicy="Always"))
+
+
 def main():
     out = os.path.join(ROOT, "tests", "e2e", "plants")
     if "--check" in sys.argv:

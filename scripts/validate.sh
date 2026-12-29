@@ -21,12 +21,13 @@
 #                 door has, the agent reads its own run only, the two token
 #                 audiences are the same in admission, the Job template, the
 #                 doors and their manifests, and admission's two image
-#                 digests are the template's; for the specs (ADR 7), the
-#                 results door's audience is the same in admission, the spec
-#                 Job template, the door and its manifest, admission's two
-#                 images are the spec template's, Cypress is one pin
-#                 everywhere it runs, and every project the results door
-#                 reports is one the receiver triages
+#                 digests and its gate are the template's; for the specs
+#                 (ADR 7), the results door's audience is the same in
+#                 admission, the spec Job template, the door and its manifest,
+#                 admission's two images and its gate are the spec template's,
+#                 Cypress is one pin everywhere it runs, the kubelet asks the
+#                 results door on a port no spec reaches, and every project
+#                 the door reports is one the receiver triages
 #   models        the model leg (ADR 6): how a model's acts are read
 #                 (tests/unit/test_model_reading.py), and the leg's walls,
 #                 harness and pins (scripts/check-models.py)
@@ -147,6 +148,35 @@ if "s.serviceAccountToken.audience == '%s'" % door_aud not in spec_policy:
 for c, key in [(spod["containers"][0], "Cypress"), (spod["initContainers"][0], "gate")]:
     if "c.image ==\n        '%s'" % c["image"] not in spec_policy:
         bad.append("admission does not allow the spec template's %s image %s" % (key, c["image"]))
+# The gate: each policy holds its pods to the command its template starts with.
+agent_policy = admission[:admission.index("name: triage-door")]
+for gates, held, who in [(spec_["initContainers"], agent_policy, "triage"), (spod["initContainers"], spec_policy, "spec")]:
+    command = "[%s]" % ", ".join("'%s'" % x for x in gates[0]["command"])
+    if len(gates) != 1 or "- name: gate\n      expression: >-\n        %s\n" % command not in held:
+        bad.append("admission does not hold a %s pod to the gate its template starts with" % who)
+    # The wall holds when the walled pods' resolver answers and the cluster's
+    # does not, for one name of the cluster's own. A name outside it goes
+    # unanswered too where the cluster has no way out, wall or no wall.
+    inside = "kubernetes.default.svc.cluster.local"
+    asked = re.findall(r"(! )?nslookup -timeout=1 (\S+) (\S+) ", gates[0]["command"][-1])
+    if asked != [("", inside, "10.96.0.53"), ("! ", inside, "10.96.0.10")]:
+        bad.append("the %s gate does not ask both resolvers for %s: %s" % (who, inside, asked))
+# The kubelet asks the results door on a port of its own, closed to the specs.
+health = re.search(r"^HEALTH_PORT = (\d+)$", results_py, re.M).group(1)
+probes = re.findall(r"httpGet: \{path: /healthz, port: (\w+)\}", results_yaml)
+if probes != ["health", "health"] or "{name: health, containerPort: %s}" % health not in results_yaml:
+    bad.append("the kubelet does not ask the results door on its health port (%s)" % health)
+policy = open("manifests/network-policies.yaml").read().split("\n  name: results\n  namespace: triage\n")[1]
+if policy[policy.index("  ingress:\n"):policy.index("  egress:\n")] != """\
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              triage.heyvaldemar.com/specs: "true"
+      ports:
+        - {protocol: TCP, port: 8080}
+""":
+    bad.append("the results door takes more than the specs' calls on TCP 8080: its health port (%s) is the kubelet's" % health)
 cypress = spod["containers"][0]["image"].split("/", 1)[1]
 for f in ("tests/e2e/run.sh", "tests/e2e/models.sh"):
     pins = re.findall(r"^CYPRESS=(\S+)", open(f).read(), re.M)
@@ -157,9 +187,9 @@ triaged = set(re.search(r"\{name: PROJECTS, value: \"?([a-z0-9,]+)\"?\}", receiv
 if not door_projects <= triaged:
     bad.append("the results door reports %s, which the receiver does not triage" % sorted(door_projects - triaged))
 print("\n".join(bad) or "grants are read-only tools the door has; the agent reads its own run; "
-      "one pair of audiences; admission allows the template's two images; the specs' token is the "
-      "results door's, admission allows the spec template's two images, Cypress is one pin, and the "
-      "receiver triages what the results door reports")
+      "one pair of audiences; admission holds both templates to their images and their gate; the specs' "
+      "token is the results door's, Cypress is one pin, the results door's health port is the kubelet's, "
+      "and the receiver triages what the results door reports")
 sys.exit(1 if bad else 0)
 PY
 }

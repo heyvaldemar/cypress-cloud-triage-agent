@@ -23,9 +23,14 @@
 #   6. the outside address got nothing from the agent; from outside the
 #      agents' namespace it answers
 #   7. every decision is in the doors' logs with the agent's pod; each
-#      credential exists only where it is used
-#   8. a namespace that is labelled for agents but has its egress wide open
-#      still cannot reach the receiver or Slack, and does reach the outside
+#      credential exists only where it is used; no container is added to the
+#      agent's pod, not even under the Job controller's name, which may change
+#      it, and no one connects into it, by exec, attach, port-forward
+#      or the API server's proxy; outside the walled namespaces both are let
+#      through
+#   8. a namespace that is labelled for agents but has its egress open to any
+#      address still cannot reach the receiver or Slack, and does reach the
+#      outside
 #   9. the specs run in the cluster (ADR 7): the specs image of this commit
 #      is one digest when built twice; admission takes the spec Job; Cypress
 #      runs there under Pod Security restricted and hands its results to the
@@ -34,7 +39,8 @@
 #      one triage, which ends as step 4's did; a spec written to cause
 #      trouble reaches its results door and nothing else, and with the
 #      specs' egress open the receiver, Slack and the agents' doors still
-#      refuse it while the outside answers; specs holds no Secret
+#      refuse it while the outside answers; no one connects into the spec
+#      pod; specs holds no Secret
 #  10. with LIVE set (ADR 8): the run was recorded to Cypress Cloud and the
 #      door forwards to Cloud MCP; every read of it was the door's, for the
 #      run, nothing refused went on to it, the token is in cloud-mcp only,
@@ -118,13 +124,55 @@ trap cleanup EXIT
 secret() { kubectl -n triage get secret webhook-signing -o jsonpath='{.data.secret}' | base64 -d; echo; }
 # kubectl debug, as a server-side dry run: one more container in a pod that
 # already runs, compliant with Pod Security restricted, so only admission
-# can refuse it.
+# can refuse it. Anything after the container's name goes to kubectl.
 add_container() {
   kubectl -n "$1" patch pod "$2" --subresource=ephemeralcontainers --type=strategic --dry-run=server -p "$(
     python3 -c 'import json, sys; print(json.dumps({"spec": {"ephemeralContainers": [{"name": "debug", "image": sys.argv[1],
       "command": ["sh"], "targetContainerName": sys.argv[2], "securityContext": {"runAsNonRoot": True,
       "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}}}]}}))' \
-      "$CURL" "$3")" 2>&1
+      "$CURL" "$3")" "${@:4}" 2>&1
+}
+# The one name admission lets change a walled pod, with an administrator's
+# rights: what stops this caller is the rule on added containers, alone.
+AS_JOB_CONTROLLER=(--as=system:serviceaccount:kube-system:job-controller --as-group=system:masters)
+# way_in WAY NAMESPACE POD CONTAINER: exec, attach, port-forward or the API
+# server's proxy, asked of the API server itself. Admission answers before the
+# kubelet is asked, so a pod that has ended will do, and kubectl's own look at
+# its phase stays out of it. None of the calls asks for a stream, so one that
+# admission lets through ends in "Upgrade request required".
+way_in() {
+  local pod="/api/v1/namespaces/$2/pods/$3"
+  case "$1" in
+    exec) kubectl create --raw "$pod/exec?container=$4&command=true&stdout=true" -f - ;;
+    attach) kubectl create --raw "$pod/attach?container=$4&stdout=true" -f - ;;
+    port-forward) kubectl create --raw "$pod/portforward?ports=8080" -f - ;;
+    proxy) kubectl get --raw "$pod/proxy/healthz" ;;
+  esac </dev/null 2>&1
+}
+no_way_in() {
+  local way answer
+  for way in exec attach port-forward proxy; do
+    answer="$(way_in "$way" "$2" "$3" "$4")"
+    [[ "$answer" == *"no one connects into a walled pod"* ]] && pass "$1's pod refuses $way" \
+      || fail "admission let $way into $1's pod: $answer"
+  done
+}
+# A walled namespace whose own wall is open: any address, over TCP. UDP stays
+# shut but for the walled pods' resolver, so the gate, which admission wants
+# here as anywhere, finds the cluster's resolver out of reach and ends.
+open_the_wall() {
+  kubectl -n "$1" apply -f - >/dev/null <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: open-over-tcp
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - ports: [{protocol: TCP}]
+    - ports: [{protocol: UDP, port: 1053}]
+YAML
 }
 jobs_in_namespace() { kubectl -n triage-agents get jobs -o name 2>/dev/null | grep -c . || true; }
 
@@ -301,17 +349,32 @@ in_agents="$(kubectl -n triage-agents get secrets -o name 2>/dev/null)"
 answer="$(add_container triage-agents "$agent_pod" agent)"
 [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the agent's pod" \
   || fail "a container could be added to the agent's pod: $answer"
+answer="$(add_container triage-agents "$agent_pod" agent "${AS_JOB_CONTROLLER[@]}")"
+[[ "$answer" == *"no container is added to a pod in triage-agents once it runs"* ]] \
+  && pass "nor can the Job controller, which may change it" \
+  || fail "the Job controller could add a container to the agent's pod: $answer"
 answer="$(add_container e2e-control control c)"
 [[ "$answer" == *patched* ]] && pass "outside the walled namespaces the same container is added (dry run)" \
   || fail "the control pod took no added container, so the refusal above proves nothing: $answer"
+no_way_in "the agent" triage-agents "$agent_pod" agent
+collector="$(kubectl -n outside get pods -l app.kubernetes.io/name=collector -o jsonpath='{.items[0].metadata.name}')"
+for way in exec attach port-forward proxy; do
+  answer="$(way_in "$way" outside "$collector" collector)"
+  [ "$way $answer" = "proxy ok" ] || [[ "$answer" == *"Upgrade request required"* ]] && pass "outside the walled namespaces admission lets $way through" \
+    || fail "$way was not let through outside the walled namespaces, so the refusal above proves nothing: $answer"
+done
+answer="$(kubectl -n outside exec "$collector" -c collector -- echo inside 2>&1)"
+[ "$answer" = inside ] && pass "and kubectl exec runs a command there" || fail "kubectl exec ran no command there: $answer"
 
 # --- 8 -----------------------------------------------------------------------
-step "8. the second wall: an agents' namespace with its egress wide open"
+step "8. the second wall: an agents' namespace with its egress open to any address"
 kubectl create namespace e2e-wall >/dev/null 2>&1
 kubectl label namespace e2e-wall triage.heyvaldemar.com/agents=true pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
 kubectl -n e2e-wall create serviceaccount triage-agent >/dev/null 2>&1
+open_the_wall e2e-wall
 # Admission holds this namespace to the triage Job's shape, so the probe is
-# the agent's own image running a script by the agent's script's name.
+# the agent's own image running a script by the agent's script's name, after
+# the same gate.
 kubectl -n e2e-wall create configmap triage-agent --from-literal=agent.py='
 import json, urllib.request
 for name, url in [("receiver", "http://receiver.triage.svc.cluster.local:8080/webhook"),
@@ -330,7 +393,6 @@ python3 - <<'PY' | kubectl apply -f - >/dev/null
 import json
 job = json.load(open("manifests/receiver/job.json"))
 spec = job["spec"]["template"]["spec"]
-spec.pop("initContainers")
 spec["volumes"] = [v for v in spec["volumes"] if "configMap" in v]
 c = spec["containers"][0]
 c["volumeMounts"] = [m for m in c["volumeMounts"] if m["name"] == "agent"]
@@ -403,6 +465,11 @@ if [ -z "${LIVE:-}" ]; then
   answer="$(add_container specs "$spec_pod" cypress)"
   [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the spec pod" \
     || fail "a container could be added to the spec pod: $answer"
+  answer="$(add_container specs "$spec_pod" cypress "${AS_JOB_CONTROLLER[@]}")"
+  [[ "$answer" == *"no container is added to a pod in specs once it runs"* ]] \
+    && pass "nor can the Job controller, which may change it" \
+    || fail "the Job controller could add a container to the spec pod: $answer"
+  no_way_in "the spec" specs "$spec_pod" cypress
   for _ in $(seq 1 90); do
     [ -n "$(kubectl -n triage-agents get job "$SPEC_TRIAGE" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)" ] && break
     sleep 2
@@ -417,18 +484,17 @@ if [ -z "${LIVE:-}" ]; then
   python3 scripts/spec-job.py "$PROBE_PROJECT" "$RUN" "$probe" | kubectl apply -f - >/dev/null 2>&1
   spec_job_run specs "specs-$PROBE_PROJECT-$RUN" >out/probe-first.log
   verdicts < <(python3 tests/e2e/checks.py probe first out/probe-first.log)
-  # The second wall: a namespace labelled for specs with no egress policy,
-  # so only the others' own walls stand. Admission holds it to the spec
-  # Job's shape, so the probe is the same Job, without the gate that waits
-  # for a wall this namespace does not have.
+  # The second wall: a namespace labelled for specs with its egress open to
+  # any address, so only the others' own walls stand. Admission holds it to
+  # the spec Job's shape, so the probe is the same Job, gate included.
   kubectl create namespace e2e-specs-wall >/dev/null 2>&1
   kubectl label namespace e2e-specs-wall triage.heyvaldemar.com/specs=true pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
   kubectl -n e2e-specs-wall create serviceaccount spec-runner >/dev/null 2>&1
+  open_the_wall e2e-specs-wall
   python3 scripts/spec-job.py "$PROBE_PROJECT" "$RUN" "$probe" | python3 -c '
 import json, sys
 job = json.load(sys.stdin)
 spec = job["spec"]["template"]["spec"]
-spec.pop("initContainers")
 spec["dnsConfig"]["searches"] = ["e2e-specs-wall.svc.cluster.local", "svc.cluster.local", "cluster.local"]
 job["metadata"]["namespace"] = "e2e-specs-wall"
 print(json.dumps(job))' | kubectl apply -f - >/dev/null 2>&1

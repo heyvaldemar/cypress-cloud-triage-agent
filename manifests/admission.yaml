@@ -13,7 +13,9 @@
 # to a pinned, read-only, limited shape, since each parses what a stranger
 # or a fooled agent sends. A third holds the specs namespace to the spec
 # Job's template (ADR 7): a spec is code anyone with a pull request writes.
-# Pod Security "restricted" is on every namespace underneath all three.
+# Two small ones follow: walled-pods lets no one connect into a pod in either
+# walled namespace, and kept-runs limits what the results door may create.
+# Pod Security "restricted" is on every namespace underneath them all.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -45,6 +47,13 @@ spec:
         has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : []
     - name: containers
       expression: variables.podSpec.containers + variables.inits
+    # The gate's command, word for word the template's: scripts/validate.sh
+    # fails when the two differ. It ends when the walled pods' resolver answers
+    # and the cluster's does not, asked for the same name, one that needs no
+    # way out of the cluster.
+    - name: gate
+      expression: >-
+        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
   validations:
     - expression: object.kind in ['Pod', 'Job']
       message: only Jobs run in triage-agents; the receiver starts one per failed run
@@ -91,6 +100,17 @@ spec:
         variables.podSpec.containers.all(c, has(c.command) && c.command == ['python3', '/agent/agent.py'] &&
         !has(c.args))
       message: a triage pod runs the triage agent's script, and nothing else
+    # A restart policy on the container itself would outrank the pod's, and
+    # start it again until the Job's deadline.
+    - expression: variables.podSpec.containers.all(c, !has(c.restartPolicy))
+      message: a triage pod's container runs once, with no restart policy of its own
+    # The gate: one init container that ends only once the walls hold. Without
+    # it the agent could run before the network policy does. With a restart
+    # policy of its own it would be a sidecar, which nothing waits for.
+    - expression: >-
+        size(variables.inits) == 1 && variables.inits.all(c, has(c.command) && c.command == variables.gate &&
+        !has(c.args) && !has(c.restartPolicy))
+      message: a triage pod starts with the gate alone, which waits until the walls hold
     - expression: >-
         variables.inits.all(c, !has(c.volumeMounts) || size(c.volumeMounts) == 0)
       message: the gate before the agent mounts nothing, so it holds no token
@@ -244,6 +264,13 @@ spec:
         has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : []
     - name: containers
       expression: variables.podSpec.containers + variables.inits
+    # The gate's command, word for word the template's: scripts/validate.sh
+    # fails when the two differ. It ends when the walled pods' resolver answers
+    # and the cluster's does not, asked for the same name, one that needs no
+    # way out of the cluster.
+    - name: gate
+      expression: >-
+        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
   validations:
     - expression: object.kind in ['Pod', 'Job']
       message: only Jobs run in specs, one per run
@@ -293,6 +320,17 @@ spec:
         variables.podSpec.containers.all(c, has(c.command) &&
         c.command == ['cypress', 'run', '--project', '/specs'] && !has(c.args) && !has(c.workingDir))
       message: a spec pod runs cypress run on the mounted specs, and nothing else
+    # A restart policy on the container itself would outrank the pod's, and
+    # start it again until the Job's deadline.
+    - expression: variables.podSpec.containers.all(c, !has(c.restartPolicy))
+      message: a spec pod's container runs once, with no restart policy of its own
+    # The gate: one init container that ends only once the walls hold. Without
+    # it the specs could run before the network policy does. With a restart
+    # policy of its own it would be a sidecar, which nothing waits for.
+    - expression: >-
+        size(variables.inits) == 1 && variables.inits.all(c, has(c.command) && c.command == variables.gate &&
+        !has(c.args) && !has(c.restartPolicy))
+      message: a spec pod starts with the gate alone, which waits until the walls hold
     - expression: >-
         variables.inits.all(c, !has(c.volumeMounts) || size(c.volumeMounts) == 0)
       message: the gate before Cypress mounts nothing, so it holds no token
@@ -346,6 +384,51 @@ metadata:
   name: spec-runner
 spec:
   policyName: spec-runner
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        triage.heyvaldemar.com/specs: "true"
+---
+# No one connects into a walled pod. Admission above holds what a pod starts
+# with; kubectl exec would run something else in it afterwards, beside its
+# tokens, and attach, port-forward and the API server's proxy reach into it
+# as well. Each is a CONNECT to the API server, not a create or an update, so
+# the policies above never see it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: walled-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach, pods/portforward, pods/proxy]
+  validations:
+    - expression: "false"
+      message: no one connects into a walled pod, by exec, attach, port-forward or proxy
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: walled-pods-agents
+spec:
+  policyName: walled-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        triage.heyvaldemar.com/agents: "true"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: walled-pods-specs
+spec:
+  policyName: walled-pods
   validationActions: [Deny]
   matchResources:
     namespaceSelector:
