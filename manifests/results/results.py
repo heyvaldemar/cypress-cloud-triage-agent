@@ -34,8 +34,11 @@ cloud-mcp), signs the body as Cypress Cloud signs, and sends it to the
 receiver, which decides as it decides for any delivery. A run kept and not
 delivered is answered 502 and not sent again: its ConfigMap stands.
 
-A spec can open connections to this door, so it reads each request within
-fifteen seconds, serves sixteen at a time and closes the rest at once.
+A spec can open connections to this door, so a request has fifteen seconds
+from the moment it connects to be read whole, however its bytes are spread;
+the door serves sixteen connections at a time and closes the rest at once.
+The kubelet asks for its health on a port of its own, which no spec reaches
+(network-policies.yaml) and which takes none of the sixteen places.
 
 Every decision is one JSON line on stdout. Standard library only, on a
 pinned python:3.13-alpine.
@@ -43,6 +46,7 @@ pinned python:3.13-alpine.
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import re
@@ -65,8 +69,9 @@ RECEIVER_URL = os.environ.get("RECEIVER_URL", "http://receiver.triage.svc.cluste
 RUNS_NAMESPACE = os.environ.get("RUNS_NAMESPACE", "cloud-mcp")
 API = "https://kubernetes.default.svc"
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+HEALTH_PORT = 8081
 TIMEOUT = 10
-READ_TIMEOUT = 15
+REQUEST_DEADLINE = 15
 MAX_CONNECTIONS = 16
 MAX_BODY = 256 * 1024
 FAILURES = (urllib.error.URLError, OSError, ValueError, http.client.HTTPException)
@@ -395,26 +400,67 @@ def audit(**line):
     print(json.dumps(line, sort_keys=True), flush=True)
 
 
-class Handler(BaseHTTPRequestHandler):
+class RequestReader(io.RawIOBase):
+    """A connection's bytes, until `seconds` after it was made. A socket's own
+    timeout is the longest silence between two bytes, so a caller that sends
+    one byte every fourteen seconds would never meet it. Here each read waits
+    for what is left of the request's time, and past it there is none."""
+
+    def __init__(self, raw, connection, seconds):
+        self.raw, self.connection = raw, connection
+        self.until = time.monotonic() + seconds
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request was not read in time")
+        self.connection.settimeout(left)
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
+
+
+class Answers(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "triage-results"
     sys_version = ""
-    timeout = READ_TIMEOUT  # a socket that sends nothing for this long is closed
+    timeout = TIMEOUT
 
     def log_message(self, *_):
         pass  # the audit line is the log
 
     def send(self, status, body):
         data = json.dumps(body).encode()
+        self.connection.settimeout(TIMEOUT)  # not what the reading left over
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+
+class Health(Answers):
+    """The kubelet's question, on HEALTH_PORT."""
+
     def do_GET(self):
         if self.path == "/healthz":
             return self.send(200, {"ok": True})
+        self.send(404, {"error": "not found"})
+
+
+class Handler(Answers):
+    timeout = REQUEST_DEADLINE  # for the whole request, from the connection on
+
+    def setup(self):
+        super().setup()
+        self.rfile = io.BufferedReader(RequestReader(self.rfile.detach(), self.connection, self.timeout))
+
+    def do_GET(self):
         self.send(405, {"error": "POST only"})
 
     def answer(self, status, decision, reason, **line):
@@ -458,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
                                identity=who, pod=pod_name)
         try:
             raw = self.rfile.read(length) if length else b""
+        except TimeoutError:
+            return self.refuse(408, "too_slow", "the request was not read within its time", identity=who, pod=pod_name)
         except OSError:
             self.close_connection = True
             return
@@ -491,10 +539,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.answer(202, "reported", "kept and delivered, signed", **line)
 
 
-class Server(ThreadingHTTPServer):
+class AuditedServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # One audit line, as for every decision, not a traceback: usually a
+        # caller that dropped its connection.
+        audit(event="connection_error", error=type(sys.exc_info()[1]).__name__)
+
+
+class Server(AuditedServer):
     """A thread per connection, MAX_CONNECTIONS at most: one more is closed
     at once rather than queued."""
-    daemon_threads = True
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     def process_request(self, request, client_address):
@@ -513,10 +569,10 @@ class Server(ThreadingHTTPServer):
         finally:
             self.slots.release()
 
-    def handle_error(self, request, client_address):
-        # One audit line, as for every decision, not a traceback: usually a
-        # caller that dropped its connection.
-        audit(event="connection_error", error=type(sys.exc_info()[1]).__name__)
+
+class HealthServer(AuditedServer):
+    """The kubelet's own way in: it never competes with the specs for a place,
+    so a spec that holds every one cannot get this door restarted."""
 
 
 def main():
@@ -528,6 +584,8 @@ def main():
     DOOR = Door(PROJECTS)
     port = int(os.environ.get("PORT", "8080"))
     httpd = Server(("0.0.0.0", port), Handler)
+    health = HealthServer(("0.0.0.0", HEALTH_PORT), Health)
+    threading.Thread(target=health.serve_forever, daemon=True).start()
     audit(event="listening", port=port, projects=sorted(DOOR.projects), runner=DOOR.runner, audience=AUDIENCE)
     httpd.serve_forever()
 
