@@ -18,6 +18,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "manifests"))  # the doors' shared doorway.py
 sys.path.insert(0, os.path.join(ROOT, "manifests", "cloud-mcp"))
 import upstream  # noqa: E402
 

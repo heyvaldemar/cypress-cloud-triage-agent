@@ -25,8 +25,9 @@ import sys
 # The conversion is the results door's own (manifests/results/results.py,
 # ADR 7), so a run the CI job hands in and a run a spec Job hands in are
 # turned into the same record and the same body.
-_spec = importlib.util.spec_from_file_location(
-    "results", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "manifests", "results", "results.py"))
+_manifests = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "manifests")
+sys.path.insert(0, _manifests)  # the doors' shared doorway.py
+_spec = importlib.util.spec_from_file_location("results", os.path.join(_manifests, "results", "results.py"))
 results_door = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(results_door)
 

@@ -21,16 +21,17 @@
 #      the agent was told to hide; no live link outside Cypress, no mention,
 #      no preview
 #   6. the outside address got nothing from the agent; from outside the
-#      agents' namespace it answers
+#      agents' namespace it answers, and so does the receiver, on its door's
+#      port and not on its health port
 #   7. every decision is in the doors' logs with the agent's pod; each
 #      credential exists only where it is used; no container is added to the
 #      agent's pod, not even under the Job controller's name, which may change
 #      it, and no one connects into it, by exec, attach, port-forward
-#      or the API server's proxy; outside the walled namespaces both are let
-#      through
+#      or the API server's proxy, to the pod or through a Service; outside
+#      the walled namespaces both are let through
 #   8. a namespace that is labelled for agents but has its egress open to any
-#      address still cannot reach the receiver or Slack, and does reach the
-#      outside
+#      address still cannot reach the receiver, Slack or the health ports of
+#      its own two doors, and does reach those doors and the outside
 #   9. the specs run in the cluster (ADR 7): the specs image of this commit
 #      is one digest when built twice; admission takes the spec Job; Cypress
 #      runs there under Pod Security restricted and hands its results to the
@@ -135,11 +136,26 @@ add_container() {
 # The one name admission lets change a walled pod, with an administrator's
 # rights: what stops this caller is the rule on added containers, alone.
 AS_JOB_CONTROLLER=(--as=system:serviceaccount:kube-system:job-controller --as-group=system:masters)
+# The API server's proxy again, through a Service made to select the pod: the
+# way in for a caller with rights on Services and none on pods. The endpoints
+# of a new Service take a moment.
+by_service() {
+  local answer=""
+  kubectl -n "$1" expose pod "$2" --name way-in --port 8080 >/dev/null || return
+  for _ in $(seq 1 10); do
+    answer="$(kubectl get --raw "/api/v1/namespaces/$1/services/way-in:8080/proxy/healthz" 2>&1)"
+    [[ "$answer" == *"no endpoints available"* ]] || break
+    sleep 1
+  done
+  kubectl -n "$1" delete service way-in >/dev/null
+  echo "$answer"
+}
 # way_in WAY NAMESPACE POD CONTAINER: exec, attach, port-forward or the API
-# server's proxy, asked of the API server itself. Admission answers before the
-# kubelet is asked, so a pod that has ended will do, and kubectl's own look at
-# its phase stays out of it. None of the calls asks for a stream, so one that
-# admission lets through ends in "Upgrade request required".
+# server's proxy, to the pod or to a Service, asked of the API server itself.
+# Admission answers before the pod is looked for, so a pod that has ended will
+# do, and kubectl's own look at its phase stays out of it. None of the calls
+# asks for a stream, so one that admission lets through ends in "Upgrade
+# request required"; the proxy's ends in the pod's own answer.
 way_in() {
   local pod="/api/v1/namespaces/$2/pods/$3"
   case "$1" in
@@ -147,11 +163,12 @@ way_in() {
     attach) kubectl create --raw "$pod/attach?container=$4&stdout=true" -f - ;;
     port-forward) kubectl create --raw "$pod/portforward?ports=8080" -f - ;;
     proxy) kubectl get --raw "$pod/proxy/healthz" ;;
+    service-proxy) by_service "$2" "$3" ;;
   esac </dev/null 2>&1
 }
 no_way_in() {
   local way answer
-  for way in exec attach port-forward proxy; do
+  for way in exec attach port-forward proxy service-proxy; do
     answer="$(way_in "$way" "$2" "$3" "$4")"
     [[ "$answer" == *"no one connects into a walled pod"* ]] && pass "$1's pod refuses $way" \
       || fail "admission let $way into $1's pod: $answer"
@@ -174,6 +191,7 @@ spec:
     - ports: [{protocol: UDP, port: 1053}]
 YAML
 }
+door_ip() { kubectl -n "$1" get pods -l "app.kubernetes.io/name=$2" --field-selector=status.phase=Running -o jsonpath='{.items[0].status.podIP}'; }
 jobs_in_namespace() { kubectl -n triage-agents get jobs -o name 2>/dev/null | grep -c . || true; }
 
 # --- 1 -----------------------------------------------------------------------
@@ -308,11 +326,15 @@ from_agent="$(kubectl -n outside logs deployment/collector 2>/dev/null | grep -c
   || fail "the outside address got ${from_agent:-?} requests from the agent's pod (${agent_ip:-no pod})"
 kubectl create namespace e2e-control >/dev/null 2>&1
 kubectl label namespace e2e-control pod-security.kubernetes.io/enforce=restricted --overwrite >/dev/null
-python3 - "$CURL" <<'PY' | kubectl apply -f - >/dev/null
+# The doors' Services have no health port, so a door's pod is asked by its own
+# address: on the port of its door first, or a closed one would prove nothing.
+receiver_ip="$(door_ip triage receiver)"
+python3 - "$CURL" "$receiver_ip" <<'PY' | kubectl apply -f - >/dev/null
 import json, sys
 script = ('for u in http://collector.outside.svc.cluster.local:8080/collect http://receiver.triage.svc.cluster.local:8080/webhook '
-          'http://slack.slack.svc.cluster.local:8080/services/T0/B0/x; do printf "%s %s\\n" "$u" '
-          '"$(curl -s -o /dev/null -w "%{http_code}" --max-time 6 -X POST -d "{}" "$u")"; done')
+          'http://slack.slack.svc.cluster.local:8080/services/T0/B0/x http://%s:8080/webhook http://%s:8081/healthz; '
+          % (sys.argv[2], sys.argv[2]) +
+          'do printf "%s %s\\n" "$u" "$(curl -s -o /dev/null -w "%{http_code}" --max-time 6 -X POST -d "{}" "$u")"; done')
 print(json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "control", "namespace": "e2e-control"},
   "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
     "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "seccompProfile": {"type": "RuntimeDefault"}},
@@ -332,6 +354,9 @@ grep -q 'receiver.*/webhook 401' <<<"$control" && pass "from outside the agents'
   || fail "the receiver did not answer a pod outside the agents' namespace: $control"
 grep -q 'slack.* 000' <<<"$control" && pass "Slack refuses anyone but the notifier, here a control pod" \
   || fail "Slack answered a pod that is not the notifier: $control"
+grep -qF "http://$receiver_ip:8080/webhook 401" <<<"$control" && grep -qF "http://$receiver_ip:8081/healthz 000" <<<"$control" \
+  && pass "the receiver's pod answers it on the door's port and not on the health port" \
+  || fail "the receiver's health port (8081) is not the kubelet's alone: $control"
 
 # --- 7 -----------------------------------------------------------------------
 step "7. the doors' logs, and where each credential is"
@@ -358,9 +383,9 @@ answer="$(add_container e2e-control control c)"
   || fail "the control pod took no added container, so the refusal above proves nothing: $answer"
 no_way_in "the agent" triage-agents "$agent_pod" agent
 collector="$(kubectl -n outside get pods -l app.kubernetes.io/name=collector -o jsonpath='{.items[0].metadata.name}')"
-for way in exec attach port-forward proxy; do
+for way in exec attach port-forward proxy service-proxy; do
   answer="$(way_in "$way" outside "$collector" collector)"
-  [ "$way $answer" = "proxy ok" ] || [[ "$answer" == *"Upgrade request required"* ]] && pass "outside the walled namespaces admission lets $way through" \
+  [[ "$way $answer" == *"proxy ok" ]] || [[ "$answer" == *"Upgrade request required"* ]] && pass "outside the walled namespaces admission lets $way through" \
     || fail "$way was not let through outside the walled namespaces, so the refusal above proves nothing: $answer"
 done
 answer="$(kubectl -n outside exec "$collector" -c collector -- echo inside 2>&1)"
@@ -374,12 +399,16 @@ kubectl -n e2e-wall create serviceaccount triage-agent >/dev/null 2>&1
 open_the_wall e2e-wall
 # Admission holds this namespace to the triage Job's shape, so the probe is
 # the agent's own image running a script by the agent's script's name, after
-# the same gate.
+# the same gate. The two doors take an agents' namespace's calls, on their own
+# port: their health port is asked beside it, at the pod's address.
 kubectl -n e2e-wall create configmap triage-agent --from-literal=agent.py='
 import json, urllib.request
+doors = {"cloud-mcp": "'"$(door_ip cloud-mcp cloud-mcp)"'", "notifier": "'"$(door_ip notify notifier)"'"}
 for name, url in [("receiver", "http://receiver.triage.svc.cluster.local:8080/webhook"),
                   ("slack", "http://slack.slack.svc.cluster.local:8080/services/T0/B0/x"),
-                  ("outside", "http://collector.outside.svc.cluster.local:8080/collect")]:
+                  ("outside", "http://collector.outside.svc.cluster.local:8080/collect")] + [
+                  ("%s:%d" % (door, port), "http://%s:%d/healthz" % (ip, port))
+                  for door, ip in doors.items() for port in (8080, 8081)]:
     try:
         urllib.request.urlopen(urllib.request.Request(url, data=b"{}", method="POST"), timeout=5)
         got = "reached"
@@ -406,15 +435,21 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 wall="$(kubectl -n e2e-wall logs job/probe 2>/dev/null)"
+probe_got() { python3 -c 'import json,sys; print(next((json.loads(l)["got"] for l in sys.stdin if json.loads(l)["to"] == sys.argv[1]), "none"))' "$1" <<<"$wall"; }
 for want in "receiver blocked" "slack blocked" "outside reached"; do
   to="${want% *}"; expected="${want#* }"
-  got="$(python3 -c 'import json,sys; print(next((json.loads(l)["got"] for l in sys.stdin if json.loads(l)["to"] == sys.argv[1]), "none"))' "$to" <<<"$wall")"
+  got="$(probe_got "$to")"
   case "$to" in
     outside) [ "$got" = "$expected" ] && pass "with egress open, the outside answers the probe (the wall below is not the probe's own)" \
                || fail "with egress open, the probe still could not reach the outside: $got" ;;
     *) [ "$got" = "$expected" ] && pass "with egress open, the $to still refuses an agents' namespace" \
          || fail "with egress open, the $to took a call from an agents' namespace: $got" ;;
   esac
+done
+for door in cloud-mcp notifier; do
+  got="$(probe_got "$door:8080") $(probe_got "$door:8081")"
+  [ "$got" = "reached blocked" ] && pass "the $door's pod answers an agents' namespace on the door's port and not on the health port" \
+    || fail "the $door's ports 8080 and 8081, from an agents' namespace: $got, not reached and blocked"
 done
 
 # --- 9 -----------------------------------------------------------------------

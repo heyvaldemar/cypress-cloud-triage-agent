@@ -18,11 +18,13 @@ configMapGenerator:
     namespace: triage
     files:
       - receiver/receiver.py
+      - doorway.py
       - receiver/job.json
   - name: results
     namespace: triage
     files:
       - results/results.py
+      - doorway.py
   - name: triage-agent
     namespace: triage-agents
     files:
@@ -31,12 +33,14 @@ configMapGenerator:
     namespace: cloud-mcp
     files:
       - cloud-mcp/server.py
+      - doorway.py
       - cloud-mcp/upstream.py
       - cloud-mcp/policy.json
   - name: notifier
     namespace: notify
     files:
       - notifier/notifier.py
+      - doorway.py
   - name: recorder
     namespace: slack
     files:

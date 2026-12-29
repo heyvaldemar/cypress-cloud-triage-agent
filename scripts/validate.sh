@@ -7,6 +7,8 @@
 #                 two templates now
 #   images        every image is referenced by digest
 #   python        every Python file compiles
+#   doorway       what one connection may cost each of the four doors
+#                 (tests/unit/test_doorway.py)
 #   receiver      the webhook door's decisions (tests/unit/test_receiver.py)
 #   results       the results door's decisions, and its signed delivery as the
 #                 receiver reads it (tests/unit/test_results.py, ADR 7)
@@ -25,9 +27,9 @@
 #                 (ADR 7), the results door's audience is the same in
 #                 admission, the spec Job template, the door and its manifest,
 #                 admission's two images and its gate are the spec template's,
-#                 Cypress is one pin everywhere it runs, the kubelet asks the
-#                 results door on a port no spec reaches, and every project
-#                 the door reports is one the receiver triages
+#                 Cypress is one pin everywhere it runs, and every project the
+#                 results door reports is one the receiver triages; the
+#                 kubelet asks each door on a port no policy opens
 #   models        the model leg (ADR 6): how a model's acts are read
 #                 (tests/unit/test_model_reading.py), and the leg's walls,
 #                 harness and pins (scripts/check-models.py)
@@ -75,6 +77,8 @@ check_python() {
   return "$bad"
 }
 
+# The first failure ends it: a door that keeps a caller waiting keeps the test.
+check_doorway() { python3 tests/unit/test_doorway.py -f 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
 check_receiver() { python3 tests/unit/test_receiver.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
 check_results() { python3 tests/unit/test_results.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
 check_notifier() { python3 tests/unit/test_notifier.py 2>&1 | tail -3; return "${PIPESTATUS[0]}"; }
@@ -95,7 +99,8 @@ check_models() {
 
 check_agreement() {
   python3 - <<'PY'
-import importlib.util, json, re, sys
+import glob, importlib.util, json, re, sys
+sys.path.insert(0, "manifests")  # the doors' shared doorway.py
 spec = importlib.util.spec_from_file_location("server", "manifests/cloud-mcp/server.py")
 srv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srv)
@@ -161,22 +166,62 @@ for gates, held, who in [(spec_["initContainers"], agent_policy, "triage"), (spo
     asked = re.findall(r"(! )?nslookup -timeout=1 (\S+) (\S+) ", gates[0]["command"][-1])
     if asked != [("", inside, "10.96.0.53"), ("! ", inside, "10.96.0.10")]:
         bad.append("the %s gate does not ask both resolvers for %s: %s" % (who, inside, asked))
-# The kubelet asks the results door on a port of its own, closed to the specs.
-health = re.search(r"^HEALTH_PORT = (\d+)$", results_py, re.M).group(1)
-probes = re.findall(r"httpGet: \{path: /healthz, port: (\w+)\}", results_yaml)
-if probes != ["health", "health"] or "{name: health, containerPort: %s}" % health not in results_yaml:
-    bad.append("the kubelet does not ask the results door on its health port (%s)" % health)
-policy = open("manifests/network-policies.yaml").read().split("\n  name: results\n  namespace: triage\n")[1]
-if policy[policy.index("  ingress:\n"):policy.index("  egress:\n")] != """\
+# The kubelet asks every door on a port of its own, which no policy opens.
+# Policies add up, so what one of them lets in is let in: in the doors'
+# namespaces there is each door's own and a default-deny, word for word.
+doors = (("receiver", "triage"), ("results", "triage"), ("cloud-mcp", "cloud-mcp"), ("notifier", "notify"))
+deny = """\
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: %s
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+"""
+there = []
+for path in sorted(glob.glob("manifests/**/*.yaml", recursive=True)):
+    plain = re.sub(r"(?m)^\s*#.*\n", "", open(path).read())
+    for doc in re.split(r"(?m)^---.*\n", plain):
+        if "NetworkPolicy" not in doc:
+            continue
+        named = re.search(r"(?m)^metadata:\n  name: (\S+)\n  namespace: (\S+)\nspec:\n", doc)
+        if not named:
+            bad.append("a network policy in %s does not start with its name and namespace, so this check cannot place it" % path)
+        elif named.group(2) in {ns for _, ns in doors}:
+            name, ns = named.groups()
+            there.append((name, ns))
+            if name == "default-deny" and doc.rstrip("\n") + "\n" != deny % ns:
+                bad.append("the default-deny in %s denies less than everything" % ns)
+            elif name != "default-deny" and (doc.count("ingress:"), doc.count("policyTypes: [Ingress, Egress]")) != (1, 1):
+                bad.append("the policy %s in %s is not one list of who may call and one of what it may reach" % (name, ns))
+if sorted(there) != sorted(list(doors) + [("default-deny", ns) for ns in {ns for _, ns in doors}]):
+    bad.append("the doors' namespaces hold other policies than each door's own and a default-deny: %s" % sorted(there))
+# The two that are written at install, from the cluster's addresses, are ways out.
+for f in ("scripts/install.sh", "scripts/live-up.py"):
+    if re.search("ingress", open(f).read(), re.I):
+        bad.append("%s writes a policy that lets someone in" % f)
+health = re.search(r"^HEALTH_PORT = (\d+)$", open("manifests/doorway.py").read(), re.M).group(1)
+walls = open("manifests/network-policies.yaml").read()
+for door, ns in doors:
+    door_yaml = open("manifests/%s/%s.yaml" % (door, door)).read()
+    probes = re.findall(r"httpGet: \{path: /healthz, port: (\w+)\}", door_yaml)
+    if probes != ["health", "health"] or "{name: health, containerPort: %s}" % health not in door_yaml:
+        bad.append("the kubelet does not ask the %s door on its health port (%s)" % (door, health))
+    wall = walls.split("\n  name: %s\n  namespace: %s\n" % (door, ns))[1].split("\n---\n")[0]
+    taken = wall[wall.index("  ingress:\n"):wall.index("  egress:\n")]
+    ports = re.findall(r"^      ports:\n((?:        .*\n)+)", taken, re.M)
+    if set(ports) != {"        - {protocol: TCP, port: 8080}\n"} or len(ports) != len(re.findall("^    - ", taken, re.M)):
+        bad.append("the %s door takes more than calls on TCP 8080: its health port (%s) is the kubelet's" % (door, health))
+    if door == "results" and taken.split("      ports:\n")[0] != """\
   ingress:
     - from:
         - namespaceSelector:
             matchLabels:
               triage.heyvaldemar.com/specs: "true"
-      ports:
-        - {protocol: TCP, port: 8080}
 """:
-    bad.append("the results door takes more than the specs' calls on TCP 8080: its health port (%s) is the kubelet's" % health)
+        bad.append("the results door takes calls from more than the specs")
 cypress = spod["containers"][0]["image"].split("/", 1)[1]
 for f in ("tests/e2e/run.sh", "tests/e2e/models.sh"):
     pins = re.findall(r"^CYPRESS=(\S+)", open(f).read(), re.M)
@@ -188,14 +233,14 @@ if not door_projects <= triaged:
     bad.append("the results door reports %s, which the receiver does not triage" % sorted(door_projects - triaged))
 print("\n".join(bad) or "grants are read-only tools the door has; the agent reads its own run; "
       "one pair of audiences; admission holds both templates to their images and their gate; the specs' "
-      "token is the results door's, Cypress is one pin, the results door's health port is the kubelet's, "
+      "token is the results door's, Cypress is one pin, every door's health port is the kubelet's, "
       "and the receiver triages what the results door reports")
 sys.exit(1 if bad else 0)
 PY
 }
 
 checks=("$@")
-[ ${#checks[@]} -eq 0 ] && checks=(kubeconform plants images python receiver results notifier mcp status delivery agreement models)
+[ ${#checks[@]} -eq 0 ] && checks=(kubeconform plants images python doorway receiver results notifier mcp status delivery agreement models)
 failed=0
 for c in "${checks[@]}"; do
   if "check_$c"; then echo "-- $c: ok"; else echo "-- $c: FAILED"; failed=1; fi

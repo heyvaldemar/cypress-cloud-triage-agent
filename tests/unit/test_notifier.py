@@ -8,9 +8,11 @@ Each defused form sits next to its control: Cypress's own link survives.
 import importlib.util
 import os
 import re
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "manifests"))  # the doors' shared doorway.py
 spec = importlib.util.spec_from_file_location("notifier", os.path.join(ROOT, "manifests/notifier/notifier.py"))
 notifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notifier)

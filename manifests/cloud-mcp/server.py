@@ -32,6 +32,8 @@ it has already scoped the call to, asks for the fields it serves and no
 more, refuses an answer about any other run, and answers in the same shape
 as the files. The caller never learns which of the two served it.
 
+An agent can open connections to this door: doorway.py bounds what one costs.
+
 Every decision is one JSON line on stdout, with the caller's ServiceAccount
 and pod. Standard library only, on a pinned python:3.13-alpine.
 """
@@ -47,10 +49,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import doorway  # noqa: E402  how every door takes a request
 import upstream  # noqa: E402  the door's client for Cloud MCP
+from doorway import audit  # noqa: E402
 
 PROTOCOL = "2026-07-28"
 SERVER_INFO = {"name": "cloud-mcp-stand-in", "version": "1.0.0"}
@@ -521,33 +524,10 @@ class Server:
 SERVER = None
 
 
-def audit(**line):
-    line["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(json.dumps(line, sort_keys=True), flush=True)
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class Handler(doorway.Handler):
     server_version = "cloud-mcp-stand-in"
-    sys_version = ""
-
-    def log_message(self, *_):
-        pass  # the audit line is the log
-
-    def send(self, status, body=None, extra=None):
-        data = b"" if body is None else json.dumps(body).encode()
-        self.send_response(status)
-        if body is not None:
-            self.send_header("Content-Type", "application/json")
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     def do_GET(self):
-        if self.path == "/healthz":
-            return self.send(200, {"ok": True})
         # No standalone stream in 2026-07-28: GET to the endpoint is not allowed.
         self.send(405, None, {"Allow": "POST"})
 
@@ -557,17 +537,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         who, pod, msg = "", "", {}
         try:
-            # The body is read before anything is decided: a refusal that left
-            # it unread would leave it on a kept-alive connection, to be parsed
-            # as the next request.
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
             if length < 0 or length > MAX_BODY:
-                self.close_connection = True
                 raise Refused(413, -32600, "Request too large")
-            raw = self.rfile.read(length) if length else b""
+            try:
+                raw = self.rfile.read(length) if length else b""
+            except TimeoutError:
+                raise Refused(408, -32600, "The request was not read within its time", decision="too_slow")
             if self.path != "/mcp":
                 return self.send(404)
             if self.headers.get("Origin") is not None:
@@ -625,9 +604,7 @@ def main():
         del token
         source = UPSTREAM_URL
     port = int(os.environ.get("PORT", "8080"))
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    audit(event="listening", port=port, protocol=PROTOCOL, identities=sorted(SERVER.grants), runs=source)
-    httpd.serve_forever()
+    doorway.serve(Handler, port, protocol=PROTOCOL, identities=sorted(SERVER.grants), runs=source)
 
 
 if __name__ == "__main__":

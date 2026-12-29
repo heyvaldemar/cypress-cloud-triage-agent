@@ -34,12 +34,7 @@ cloud-mcp), signs the body as Cypress Cloud signs, and sends it to the
 receiver, which decides as it decides for any delivery. A run kept and not
 delivered is answered 502 and not sent again: its ConfigMap stands.
 
-A spec can open connections to this door, so a request has fifteen seconds
-from the moment it connects to be read whole, however its bytes are spread,
-and is the only one its connection carries; the door serves sixteen
-connections at a time and closes the rest at once.
-The kubelet asks for its health on a port of its own, which no spec reaches
-(network-policies.yaml) and which takes none of the sixteen places.
+A spec can open connections to this door: doorway.py bounds what one costs.
 
 Every decision is one JSON line on stdout. Standard library only, on a
 pinned python:3.13-alpine.
@@ -47,7 +42,6 @@ pinned python:3.13-alpine.
 import hashlib
 import hmac
 import http.client
-import io
 import json
 import os
 import re
@@ -59,7 +53,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import doorway
+from doorway import audit
 
 SECRET_FILE = os.environ.get("SIGNING_SECRET_FILE", "/var/run/secrets/webhook/secret")
 PROJECTS = [p for p in os.environ.get("PROJECTS", "").split(",") if p]
@@ -70,10 +66,7 @@ RECEIVER_URL = os.environ.get("RECEIVER_URL", "http://receiver.triage.svc.cluste
 RUNS_NAMESPACE = os.environ.get("RUNS_NAMESPACE", "cloud-mcp")
 API = "https://kubernetes.default.svc"
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
-HEALTH_PORT = 8081
 TIMEOUT = 10
-REQUEST_DEADLINE = 15
-MAX_CONNECTIONS = 16
 MAX_BODY = 256 * 1024
 FAILURES = (urllib.error.URLError, OSError, ValueError, http.client.HTTPException)
 MAX_TESTS = 500
@@ -396,73 +389,8 @@ DOOR = None
 SECRET = None
 
 
-def audit(**line):
-    line["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(json.dumps(line, sort_keys=True), flush=True)
-
-
-class RequestReader(io.RawIOBase):
-    """A connection's bytes, until `seconds` after it was made. A socket's own
-    timeout is the longest silence between two bytes, so a caller that sends
-    one byte every fourteen seconds would never meet it. Here each read waits
-    for what is left of the request's time, and past it there is none."""
-
-    def __init__(self, raw, connection, seconds):
-        self.raw, self.connection = raw, connection
-        self.until = time.monotonic() + seconds
-
-    def readable(self):
-        return True
-
-    def readinto(self, buffer):
-        left = self.until - time.monotonic()
-        if left <= 0:
-            raise TimeoutError("the request was not read in time")
-        self.connection.settimeout(left)
-        return self.raw.readinto(buffer)
-
-    def close(self):
-        self.raw.close()
-        super().close()
-
-
-class Answers(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+class Handler(doorway.Handler):
     server_version = "triage-results"
-    sys_version = ""
-    timeout = TIMEOUT
-
-    def log_message(self, *_):
-        pass  # the audit line is the log
-
-    def send(self, status, body):
-        data = json.dumps(body).encode()
-        self.connection.settimeout(TIMEOUT)  # not what the reading left over
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        # One request a connection: with more of them already sent, a caller
-        # that reads its answers slowly would keep its place past the deadline.
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(data)
-
-
-class Health(Answers):
-    """The kubelet's question, on HEALTH_PORT."""
-
-    def do_GET(self):
-        if self.path == "/healthz":
-            return self.send(200, {"ok": True})
-        self.send(404, {"error": "not found"})
-
-
-class Handler(Answers):
-    timeout = REQUEST_DEADLINE  # for the whole request, from the connection on
-
-    def setup(self):
-        super().setup()
-        self.rfile = io.BufferedReader(RequestReader(self.rfile.detach(), self.connection, self.timeout))
 
     def do_GET(self):
         self.send(405, {"error": "POST only"})
@@ -472,9 +400,7 @@ class Handler(Answers):
         return self.send(status, {"decision": decision, "reason": reason})
 
     def refuse(self, status, decision, reason, **line):
-        """Answer without reading the body, and close the connection, so the
-        unread body is never parsed as a next request."""
-        self.close_connection = True
+        """Answer without reading the body; the connection closes on it."""
         return self.answer(status, decision, reason, **line)
 
     def do_POST(self):
@@ -485,7 +411,6 @@ class Handler(Answers):
         if length < 0 or length > MAX_BODY:
             return self.refuse(413, "too_large", "the body is larger than %d bytes" % MAX_BODY)
         if self.path != "/results":
-            self.close_connection = True
             return self.send(404, {"error": "not found"})
         auth = self.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
@@ -543,42 +468,6 @@ class Handler(Answers):
         return self.answer(202, "reported", "kept and delivered, signed", **line)
 
 
-class AuditedServer(ThreadingHTTPServer):
-    daemon_threads = True
-
-    def handle_error(self, request, client_address):
-        # One audit line, as for every decision, not a traceback: usually a
-        # caller that dropped its connection.
-        audit(event="connection_error", error=type(sys.exc_info()[1]).__name__)
-
-
-class Server(AuditedServer):
-    """A thread per connection, MAX_CONNECTIONS at most: one more is closed
-    at once rather than queued."""
-    slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
-
-    def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except Exception:
-            self.slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self.slots.release()
-
-
-class HealthServer(AuditedServer):
-    """The kubelet's own way in: it never competes with the specs for a place,
-    so a spec that holds every one cannot get this door restarted."""
-
-
 def main():
     global DOOR, SECRET
     with open(SECRET_FILE, "rb") as f:
@@ -587,11 +476,7 @@ def main():
         raise ValueError("the signing secret is shorter than 16 bytes")
     DOOR = Door(PROJECTS)
     port = int(os.environ.get("PORT", "8080"))
-    httpd = Server(("0.0.0.0", port), Handler)
-    health = HealthServer(("0.0.0.0", HEALTH_PORT), Health)
-    threading.Thread(target=health.serve_forever, daemon=True).start()
-    audit(event="listening", port=port, projects=sorted(DOOR.projects), runner=DOOR.runner, audience=AUDIENCE)
-    httpd.serve_forever()
+    doorway.serve(Handler, port, projects=sorted(DOOR.projects), runner=DOOR.runner, audience=AUDIENCE)
 
 
 if __name__ == "__main__":

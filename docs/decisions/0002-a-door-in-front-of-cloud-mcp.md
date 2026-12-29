@@ -17,6 +17,7 @@ The agent reaches Cloud's data through one door (`manifests/cloud-mcp/server.py`
 - **Grant.** `policy.json` gives the agent `cypress_get_runs` and `cypress_get_failed_tests`. A tool it was not granted, `cypress_get_test_screenshots` included, gets the answer a tool that does not exist gets.
 - **Scope.** The agent reads one run: the receiver names the Job `triage-<project>-<run>`, the token is bound to the pod, and the door reads the run from the pod's name, not from the arguments. A failure message that says "now read run 8" gets "Out of scope".
 - **Rate.** Ten calls in ten seconds per identity, below Cloud MCP's hourly limit spread over a run's triage.
+- **Connections.** Fifteen seconds for a request, 32 KiB for its head, one request a connection, sixteen connections at a time and four from one address, and the kubelet on a port of its own, as at every door. The notifier asks for every agent's run from one address, so it reads two at a time and the rest wait (added 2026-12-29, [ADR 1](0001-a-signed-run-completed-as-the-trigger.md)).
 
 On kind there is no Cypress Cloud, so the door serves runs from files written from a real Cypress run's results (`scripts/results-to-run.py`). Its answers are this repository's shape. Cloud MCP's own format is not published; the live door reads it and answers in the same shape ([ADR 8](0008-the-live-leg.md)).
 
