@@ -327,8 +327,18 @@ class Receiver(Door, unittest.TestCase):
         in front, so that address has all the places."""
         self.assertIsNone(self.own[2])
 
-    def deliver(self, timestamp):
-        raw = json.dumps({"runNumber": 7, "runUrl": "https://cloud.cypress.io/projects/kind01/runs/7",
+    def api(self, url, token=True):
+        """Where the door asks for its Jobs, and whether it has a token to
+        ask with."""
+        account = tempfile.mkdtemp(dir=WORK)
+        if token:
+            with open(os.path.join(account, "token"), "w", encoding="utf-8") as f:
+                f.write("not-a-token")
+        self.door.SA_DIR, self.door.API = account, url
+        self.door.ssl = types.SimpleNamespace(create_default_context=lambda cafile: None)
+
+    def deliver(self, timestamp, run=7):
+        raw = json.dumps({"runNumber": run, "runUrl": "https://cloud.cypress.io/projects/kind01/runs/%d" % run,
                           "projectId": "kind01", "status": "failed"}).encode()
         signed = self.door.sign(b"a-signing-secret-for-tests-only", timestamp, raw)
         c = connect(self.port)
@@ -341,14 +351,41 @@ class Receiver(Door, unittest.TestCase):
 
     def test_a_run_the_api_server_gave_no_answer_about_can_be_delivered_again(self):
         # A token to ask with, and nothing listening where it asks.
-        with open(os.path.join(WORK, "token"), "w", encoding="utf-8") as f:
-            f.write("not-a-token")
-        self.door.SA_DIR, self.door.API = WORK, "https://127.0.0.1:%d" % free_port()
-        self.door.ssl = types.SimpleNamespace(create_default_context=lambda cafile: None)
+        self.api("https://127.0.0.1:%d" % free_port())
         now = int(time.time())
         self.assertIn(b" 503 ", self.deliver(str(now)))
         self.assertIn(b" 503 ", self.deliver(str(now + 1)))
-        self.assertEqual(self.on_record(decision="start_failed")["run"], 7)
+        self.on_record(decision="start_failed", run=7)
+
+    def test_a_run_the_door_had_no_token_to_ask_for_can_be_delivered_again(self):
+        self.api("https://127.0.0.1:%d" % free_port(), token=False)
+        now = int(time.time())
+        self.assertIn(b" 503 ", self.deliver(str(now), run=8))
+        self.assertIn(b" 503 ", self.deliver(str(now + 1), run=8))
+        self.on_record(decision="start_failed", run=8, reason="the API server was not asked, the door could not read "
+                       "its own token or the server's CA: FileNotFoundError")
+
+    def test_the_log_tells_no_answer_from_a_refusal(self):
+        now = str(int(time.time()))
+        self.api("https://127.0.0.1:%d" % free_port())
+        self.assertIn(b" 503 ", self.deliver(now, run=9))
+        self.on_record(decision="start_failed", run=9, reason="no answer from the API server: URLError")
+
+        # The control: an API server that does answer is quoted.
+        doorway = sys.modules["doorway"]
+
+        class APIServer(doorway.Handler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send(403, {"message": "not yours to create"})
+
+        server = doorway.Server(("127.0.0.1", 0), APIServer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.api("http://127.0.0.1:%d" % server.server_address[1])
+        self.assertIn(b" 503 ", self.deliver(now, run=10))
+        server.shutdown()
+        server.server_close()
+        self.on_record(decision="start_failed", run=10, reason="API server answered 403: not yours to create")
 
     def test_a_caller_that_drops_its_connection_is_on_record_as_that(self):
         c = connect(self.port)

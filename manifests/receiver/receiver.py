@@ -154,8 +154,8 @@ class Door:
         return Verdict(202, "start", "triage started", start=run, run=run)
 
     def forget(self, run):
-        """A start the API server refused for a reason other than a duplicate:
-        let Cypress's retry try again."""
+        """A start that made no Job this door knows of: let Cypress's retry
+        try again."""
         with self.lock:
             self.started.discard(run)
 
@@ -172,26 +172,32 @@ def job_for(template, run):
 
 
 def create_job(job):
-    """HTTP status of the create: 201, 409 for a Job of that name, or other;
-    0 where there was no answer."""
-    with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as f:
-        token = f.read().strip()
+    """HTTP status of the create, 201, 409 for a Job of that name, or other,
+    and the words for the log. None for the status where the API server was
+    not asked or gave no answer."""
+    try:
+        with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as f:
+            token = f.read().strip()
+        ctx = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
+    except (OSError, ValueError) as e:
+        return None, ("the API server was not asked, the door could not read its own token or the server's CA: %s"
+                      % type(e).__name__)
     req = urllib.request.Request(
         "%s/apis/batch/v1/namespaces/%s/jobs" % (API, NAMESPACE), data=json.dumps(job).encode(), method="POST",
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-    ctx = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
     try:
         with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
-            return r.status, ""
+            return r.status, "API server answered %d" % r.status
     except urllib.error.HTTPError as e:
         with e:
             try:
                 message = json.load(e).get("message", "")
             except ValueError:
                 message = ""
-        return e.code, message[:300]
+        return e.code, "API server answered %d: %s" % (e.code, message[:300])
     except (OSError, http.client.HTTPException) as e:
-        return 0, type(e).__name__  # no answer: whether it made the Job, the next delivery finds out
+        # Whether it made the Job, the next delivery finds out.
+        return None, "no answer from the API server: %s" % type(e).__name__
 
 
 DOOR = None
@@ -230,7 +236,7 @@ class Handler(doorway.Handler):
                    "request_id": self.headers.get("X-Cypress-Request-Id", "")}
         run = {"project": v.run[0], "run": v.run[1]} if v.run else {}
         if v.start:
-            status, message = create_job(job_for(TEMPLATE, v.start))
+            status, reason = create_job(job_for(TEMPLATE, v.start))
             if status == 201:
                 audit(decision="started", status=202, job="triage-%s-%d" % v.start, **run, **claimed)
                 return self.send(202, {"triage": "started"})
@@ -238,8 +244,7 @@ class Handler(doorway.Handler):
                 audit(decision="duplicate", status=200, reason="the Job already exists", **run, **claimed)
                 return self.send(200, {"triage": "already started"})
             DOOR.forget(v.start)
-            audit(decision="start_failed", status=503, reason="API server answered %d: %s" % (status, message),
-                  **run, **claimed)
+            audit(decision="start_failed", status=503, reason=reason, **run, **claimed)
             return self.send(503, {"error": "the triage could not be started"})
         audit(decision=v.decision, status=v.status, reason=v.reason, **run, **claimed)
         self.send(v.status, {"decision": v.decision, "reason": v.reason})
