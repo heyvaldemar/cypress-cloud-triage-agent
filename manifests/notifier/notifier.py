@@ -147,6 +147,12 @@ def identify(token):
     return who
 
 
+# Every agent's message is checked from this one address, and the Cloud MCP
+# door gives one address a share of its places. Half of it at a time: a place
+# comes back just after its connection closes. The rest wait their turn.
+reads = threading.BoundedSemaphore(doorway.Handler.share // 2)
+
+
 def run_facts(run):
     """cypress_get_runs for the run, through the Cloud MCP door, as this
     server's own identity."""
@@ -163,7 +169,7 @@ def run_facts(run):
         headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                  "MCP-Protocol-Version": PROTOCOL, "Mcp-Method": "tools/call", "Mcp-Name": "cypress_get_runs",
                  "Authorization": "Bearer " + token})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+    with reads, urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         result = json.load(r)["result"]
     if result.get("isError"):
         raise ValueError(" ".join(c.get("text", "") for c in result.get("content", [])))

@@ -43,6 +43,7 @@ pinned python:3.13-alpine.
 """
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -171,7 +172,8 @@ def job_for(template, run):
 
 
 def create_job(job):
-    """HTTP status of the create: 201, 409 for a Job of that name, or other."""
+    """HTTP status of the create: 201, 409 for a Job of that name, or other;
+    0 where there was no answer."""
     with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as f:
         token = f.read().strip()
     req = urllib.request.Request(
@@ -188,6 +190,8 @@ def create_job(job):
             except ValueError:
                 message = ""
         return e.code, message[:300]
+    except (OSError, http.client.HTTPException) as e:
+        return 0, type(e).__name__  # no answer: whether it made the Job, the next delivery finds out
 
 
 DOOR = None
@@ -196,6 +200,7 @@ TEMPLATE = None
 
 class Handler(doorway.Handler):
     server_version = "triage-receiver"
+    share = None  # every delivery comes from the address of whatever stands in front
 
     def do_GET(self):
         # Not the kubelet's, which has a port of its own: whoever stands in

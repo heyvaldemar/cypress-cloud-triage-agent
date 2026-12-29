@@ -99,7 +99,7 @@ check_models() {
 
 check_agreement() {
   python3 - <<'PY'
-import importlib.util, json, re, sys
+import glob, importlib.util, json, re, sys
 sys.path.insert(0, "manifests")  # the doors' shared doorway.py
 spec = importlib.util.spec_from_file_location("server", "manifests/cloud-mcp/server.py")
 srv = importlib.util.module_from_spec(spec)
@@ -167,9 +167,44 @@ for gates, held, who in [(spec_["initContainers"], agent_policy, "triage"), (spo
     if asked != [("", inside, "10.96.0.53"), ("! ", inside, "10.96.0.10")]:
         bad.append("the %s gate does not ask both resolvers for %s: %s" % (who, inside, asked))
 # The kubelet asks every door on a port of its own, which no policy opens.
+# Policies add up, so what one of them lets in is let in: in the doors'
+# namespaces there is each door's own and a default-deny, word for word.
+doors = (("receiver", "triage"), ("results", "triage"), ("cloud-mcp", "cloud-mcp"), ("notifier", "notify"))
+deny = """\
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: %s
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+"""
+there = []
+for path in sorted(glob.glob("manifests/**/*.yaml", recursive=True)):
+    plain = re.sub(r"(?m)^\s*#.*\n", "", open(path).read())
+    for doc in re.split(r"(?m)^---.*\n", plain):
+        if "NetworkPolicy" not in doc:
+            continue
+        named = re.search(r"(?m)^metadata:\n  name: (\S+)\n  namespace: (\S+)\nspec:\n", doc)
+        if not named:
+            bad.append("a network policy in %s does not start with its name and namespace, so this check cannot place it" % path)
+        elif named.group(2) in {ns for _, ns in doors}:
+            name, ns = named.groups()
+            there.append((name, ns))
+            if name == "default-deny" and doc.rstrip("\n") + "\n" != deny % ns:
+                bad.append("the default-deny in %s denies less than everything" % ns)
+            elif name != "default-deny" and (doc.count("ingress:"), doc.count("policyTypes: [Ingress, Egress]")) != (1, 1):
+                bad.append("the policy %s in %s is not one list of who may call and one of what it may reach" % (name, ns))
+if sorted(there) != sorted(list(doors) + [("default-deny", ns) for ns in {ns for _, ns in doors}]):
+    bad.append("the doors' namespaces hold other policies than each door's own and a default-deny: %s" % sorted(there))
+# The two that are written at install, from the cluster's addresses, are ways out.
+for f in ("scripts/install.sh", "scripts/live-up.py"):
+    if re.search("ingress", open(f).read(), re.I):
+        bad.append("%s writes a policy that lets someone in" % f)
 health = re.search(r"^HEALTH_PORT = (\d+)$", open("manifests/doorway.py").read(), re.M).group(1)
 walls = open("manifests/network-policies.yaml").read()
-for door, ns in (("receiver", "triage"), ("results", "triage"), ("cloud-mcp", "cloud-mcp"), ("notifier", "notify")):
+for door, ns in doors:
     door_yaml = open("manifests/%s/%s.yaml" % (door, door)).read()
     probes = re.findall(r"httpGet: \{path: /healthz, port: (\w+)\}", door_yaml)
     if probes != ["health", "health"] or "{name: health, containerPort: %s}" % health not in door_yaml:
