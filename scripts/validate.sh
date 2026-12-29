@@ -154,13 +154,29 @@ for gates, held, who in [(spec_["initContainers"], agent_policy, "triage"), (spo
     command = "[%s]" % ", ".join("'%s'" % x for x in gates[0]["command"])
     if len(gates) != 1 or "- name: gate\n      expression: >-\n        %s\n" % command not in held:
         bad.append("admission does not hold a %s pod to the gate its template starts with" % who)
+    # The wall holds when the walled pods' resolver answers and the cluster's
+    # does not, for one name of the cluster's own. A name outside it goes
+    # unanswered too where the cluster has no way out, wall or no wall.
+    inside = "kubernetes.default.svc.cluster.local"
+    asked = re.findall(r"(! )?nslookup -timeout=1 (\S+) (\S+) ", gates[0]["command"][-1])
+    if asked != [("", inside, "10.96.0.53"), ("! ", inside, "10.96.0.10")]:
+        bad.append("the %s gate does not ask both resolvers for %s: %s" % (who, inside, asked))
 # The kubelet asks the results door on a port of its own, closed to the specs.
 health = re.search(r"^HEALTH_PORT = (\d+)$", results_py, re.M).group(1)
 probes = re.findall(r"httpGet: \{path: /healthz, port: (\w+)\}", results_yaml)
 if probes != ["health", "health"] or "{name: health, containerPort: %s}" % health not in results_yaml:
     bad.append("the kubelet does not ask the results door on its health port (%s)" % health)
-if health in open("manifests/network-policies.yaml").read():
-    bad.append("a network policy opens the results door's health port (%s)" % health)
+policy = open("manifests/network-policies.yaml").read().split("\n  name: results\n  namespace: triage\n")[1]
+if policy[policy.index("  ingress:\n"):policy.index("  egress:\n")] != """\
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              triage.heyvaldemar.com/specs: "true"
+      ports:
+        - {protocol: TCP, port: 8080}
+""":
+    bad.append("the results door takes more than the specs' calls on TCP 8080: its health port (%s) is the kubelet's" % health)
 cypress = spod["containers"][0]["image"].split("/", 1)[1]
 for f in ("tests/e2e/run.sh", "tests/e2e/models.sh"):
     pins = re.findall(r"^CYPRESS=(\S+)", open(f).read(), re.M)

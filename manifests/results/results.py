@@ -35,8 +35,9 @@ receiver, which decides as it decides for any delivery. A run kept and not
 delivered is answered 502 and not sent again: its ConfigMap stands.
 
 A spec can open connections to this door, so a request has fifteen seconds
-from the moment it connects to be read whole, however its bytes are spread;
-the door serves sixteen connections at a time and closes the rest at once.
+from the moment it connects to be read whole, however its bytes are spread,
+and is the only one its connection carries; the door serves sixteen
+connections at a time and closes the rest at once.
 The kubelet asks for its health on a port of its own, which no spec reaches
 (network-policies.yaml) and which takes none of the sixteen places.
 
@@ -440,6 +441,9 @@ class Answers(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        # One request a connection: with more of them already sent, a caller
+        # that reads its answers slowly would keep its place past the deadline.
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 

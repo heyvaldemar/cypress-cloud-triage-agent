@@ -291,17 +291,19 @@ class Connections(unittest.TestCase):
         """Each client sends `sent` one byte every 0.2 seconds: never silent
         for long, and never done. The seconds until the door had closed them
         all, or None if it had not within `limit`."""
+        self.said = b""
         for c in clients:
             c.setblocking(False)
         waiting, started = list(clients), time.monotonic()
         for i in range(len(sent)):
             for c in list(waiting):
                 try:
-                    c.send(sent[i:i + 1])
-                    if not c.recv(4096):
+                    said = c.recv(4096)
+                    self.said += said
+                    if not said:
                         waiting.remove(c)
                 except BlockingIOError:
-                    pass  # open, and nothing said yet
+                    c.send(sent[i:i + 1])  # open, and nothing said yet
                 except OSError:
                     waiting.remove(c)  # reset: closed with bytes of ours unread
             took = time.monotonic() - started
@@ -338,9 +340,27 @@ class Connections(unittest.TestCase):
             took = self.drip([c], b" " * 400, 6)
             self.assertIsNotNone(took, "after six seconds, a slow body was still being read")
             self.assertLess(took, 4)
+            self.assertIn(b" 408 ", self.said)
+            self.assertIn(b"too_slow", self.said)
         finally:
             c.close()
             results.read_pod, results.read_job = saved
+
+    def test_a_connection_carries_one_request(self):
+        # Requests sent ahead are in the door's buffer, where no deadline
+        # stops them: answered one by one, they would keep the place.
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        try:
+            c.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" * 3)
+            said = b""
+            try:
+                while chunk := c.recv(4096):
+                    said += chunk
+            except ConnectionResetError:
+                pass  # closed with the other two unread
+            self.assertEqual(said.count(b"HTTP/1.1 405 "), 1)
+        finally:
+            c.close()
 
     def test_the_health_check_does_not_wait_for_a_place(self):
         held = self.hold_every_place()

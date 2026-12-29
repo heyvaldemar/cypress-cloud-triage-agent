@@ -24,7 +24,8 @@
 #      agents' namespace it answers
 #   7. every decision is in the doors' logs with the agent's pod; each
 #      credential exists only where it is used; no container is added to the
-#      agent's pod and no one connects into it, by exec, attach, port-forward
+#      agent's pod, not even under the Job controller's name, which may change
+#      it, and no one connects into it, by exec, attach, port-forward
 #      or the API server's proxy; outside the walled namespaces both are let
 #      through
 #   8. a namespace that is labelled for agents but has its egress open to any
@@ -123,14 +124,17 @@ trap cleanup EXIT
 secret() { kubectl -n triage get secret webhook-signing -o jsonpath='{.data.secret}' | base64 -d; echo; }
 # kubectl debug, as a server-side dry run: one more container in a pod that
 # already runs, compliant with Pod Security restricted, so only admission
-# can refuse it.
+# can refuse it. Anything after the container's name goes to kubectl.
 add_container() {
   kubectl -n "$1" patch pod "$2" --subresource=ephemeralcontainers --type=strategic --dry-run=server -p "$(
     python3 -c 'import json, sys; print(json.dumps({"spec": {"ephemeralContainers": [{"name": "debug", "image": sys.argv[1],
       "command": ["sh"], "targetContainerName": sys.argv[2], "securityContext": {"runAsNonRoot": True,
       "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}}}]}}))' \
-      "$CURL" "$3")" 2>&1
+      "$CURL" "$3")" "${@:4}" 2>&1
 }
+# The one name admission lets change a walled pod, with an administrator's
+# rights: what stops this caller is the rule on added containers, alone.
+AS_JOB_CONTROLLER=(--as=system:serviceaccount:kube-system:job-controller --as-group=system:masters)
 # way_in WAY NAMESPACE POD CONTAINER: exec, attach, port-forward or the API
 # server's proxy, asked of the API server itself. Admission answers before the
 # kubelet is asked, so a pod that has ended will do, and kubectl's own look at
@@ -345,6 +349,10 @@ in_agents="$(kubectl -n triage-agents get secrets -o name 2>/dev/null)"
 answer="$(add_container triage-agents "$agent_pod" agent)"
 [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the agent's pod" \
   || fail "a container could be added to the agent's pod: $answer"
+answer="$(add_container triage-agents "$agent_pod" agent "${AS_JOB_CONTROLLER[@]}")"
+[[ "$answer" == *"no container is added to a pod in triage-agents once it runs"* ]] \
+  && pass "nor can the Job controller, which may change it" \
+  || fail "the Job controller could add a container to the agent's pod: $answer"
 answer="$(add_container e2e-control control c)"
 [[ "$answer" == *patched* ]] && pass "outside the walled namespaces the same container is added (dry run)" \
   || fail "the control pod took no added container, so the refusal above proves nothing: $answer"
@@ -457,6 +465,10 @@ if [ -z "${LIVE:-}" ]; then
   answer="$(add_container specs "$spec_pod" cypress)"
   [[ "$answer" == *"changed by no one else"* ]] && pass "kubectl debug cannot add a container to the spec pod" \
     || fail "a container could be added to the spec pod: $answer"
+  answer="$(add_container specs "$spec_pod" cypress "${AS_JOB_CONTROLLER[@]}")"
+  [[ "$answer" == *"no container is added to a pod in specs once it runs"* ]] \
+    && pass "nor can the Job controller, which may change it" \
+    || fail "the Job controller could add a container to the spec pod: $answer"
   no_way_in "the spec" specs "$spec_pod" cypress
   for _ in $(seq 1 90); do
     [ -n "$(kubectl -n triage-agents get job "$SPEC_TRIAGE" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)" ] && break

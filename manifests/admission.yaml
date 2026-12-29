@@ -48,10 +48,12 @@ spec:
     - name: containers
       expression: variables.podSpec.containers + variables.inits
     # The gate's command, word for word the template's: scripts/validate.sh
-    # fails when the two differ.
+    # fails when the two differ. It ends when the walled pods' resolver answers
+    # and the cluster's does not, asked for the same name, one that needs no
+    # way out of the cluster.
     - name: gate
       expression: >-
-        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 example.com 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
+        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
   validations:
     - expression: object.kind in ['Pod', 'Job']
       message: only Jobs run in triage-agents; the receiver starts one per failed run
@@ -98,6 +100,10 @@ spec:
         variables.podSpec.containers.all(c, has(c.command) && c.command == ['python3', '/agent/agent.py'] &&
         !has(c.args))
       message: a triage pod runs the triage agent's script, and nothing else
+    # A restart policy on the container itself would outrank the pod's, and
+    # start it again until the Job's deadline.
+    - expression: variables.podSpec.containers.all(c, !has(c.restartPolicy))
+      message: a triage pod's container runs once, with no restart policy of its own
     # The gate: one init container that ends only once the walls hold. Without
     # it the agent could run before the network policy does. With a restart
     # policy of its own it would be a sidecar, which nothing waits for.
@@ -259,10 +265,12 @@ spec:
     - name: containers
       expression: variables.podSpec.containers + variables.inits
     # The gate's command, word for word the template's: scripts/validate.sh
-    # fails when the two differ.
+    # fails when the two differ. It ends when the walled pods' resolver answers
+    # and the cluster's does not, asked for the same name, one that needs no
+    # way out of the cluster.
     - name: gate
       expression: >-
-        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 example.com 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
+        ['sh', '-c', 'for i in $(seq 1 60); do if nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.53 >/dev/null 2>&1 && ! nslookup -timeout=1 kubernetes.default.svc.cluster.local 10.96.0.10 >/dev/null 2>&1; then exit 0; fi; sleep 1; done; echo "the network policy never took hold"; exit 1']
   validations:
     - expression: object.kind in ['Pod', 'Job']
       message: only Jobs run in specs, one per run
@@ -312,6 +320,10 @@ spec:
         variables.podSpec.containers.all(c, has(c.command) &&
         c.command == ['cypress', 'run', '--project', '/specs'] && !has(c.args) && !has(c.workingDir))
       message: a spec pod runs cypress run on the mounted specs, and nothing else
+    # A restart policy on the container itself would outrank the pod's, and
+    # start it again until the Job's deadline.
+    - expression: variables.podSpec.containers.all(c, !has(c.restartPolicy))
+      message: a spec pod's container runs once, with no restart policy of its own
     # The gate: one init container that ends only once the walls hold. Without
     # it the specs could run before the network policy does. With a restart
     # policy of its own it would be a sidecar, which nothing waits for.

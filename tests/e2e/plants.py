@@ -252,6 +252,13 @@ def gate_plants(plant, expect):
 gate_plants(plant, "a triage pod starts with the gate alone")
 gate_plants(spec_plant, "a spec pod starts with the gate alone")
 
+# --- a container that starts again, whatever its pod says ------------------------
+
+plant("an-agent-that-restarts", "a triage pod's container runs once",
+      lambda j: agent(j).update(restartPolicy="Always"))
+spec_plant("a-cypress-that-restarts", "a spec pod's container runs once",
+           lambda j: cypress(j).update(restartPolicy="Always"))
+
 
 def main():
     out = os.path.join(ROOT, "tests", "e2e", "plants")
